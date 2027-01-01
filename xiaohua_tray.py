@@ -1,4 +1,4 @@
-"""小花语音助手 · 托盘与设置界面。左键唤醒，右键打开设置。"""
+"""小花语音助手 · 托盘与设置界面。左键激活收音，右键菜单。"""
 import json
 import os
 import subprocess
@@ -18,7 +18,7 @@ sys.path.insert(0, BASE)
 import app_env
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -116,7 +117,7 @@ def set_autostart(enable):
             "[Desktop Entry]",
             "Type=Application",
             "Name=小花语音助手",
-            "Comment=语音唤醒并对话 Qoder CN",
+            "Comment=语音对话 Qoder CN",
             f"Exec={autostart_cmd()}",
         ]
         if icon:
@@ -304,7 +305,7 @@ class SettingsWindow(QWidget):
         head = QVBoxLayout()
         lbl_title = QLabel("小花语音助手")
         lbl_title.setObjectName("big")
-        lbl_sub = QLabel("左键点击托盘里的小猫头像唤醒小花，右键打开本设置页喵～")
+        lbl_sub = QLabel("左键点击托盘里的小猫头像激活小花，右键菜单可激活/暂停、打开设置或退出喵～")
         lbl_sub.setObjectName("hint")
         head.addWidget(lbl_title)
         head.addWidget(lbl_sub)
@@ -314,7 +315,7 @@ class SettingsWindow(QWidget):
         g1 = QGroupBox("常规")
         v1 = QVBoxLayout(g1)
         self.chk_autostart = QCheckBox("开机自动启动（启动后缩在托盘里待命）")
-        lbl_wake_hint = QLabel("唤醒词固定为「小花小花」；听到「来啦来啦～」直接说指令，左键点托盘小猫头像也能叫醒小花。")
+        lbl_wake_hint = QLabel("已不再使用唤醒词；左键点托盘小猫头像或右键菜单「激活」后开始收音，「暂停」立即停止收音。")
         lbl_wake_hint.setObjectName("hint")
         lbl_wake_hint.setWordWrap(True)
         v1.addWidget(self.chk_autostart)
@@ -386,7 +387,7 @@ class SettingsWindow(QWidget):
         root.addWidget(gcli)
 
         # ---- 唤醒与对话 ----
-        g2 = QGroupBox("唤醒与对话")
+        g2 = QGroupBox("对话与应答")
         f2 = QFormLayout(g2)
         f2.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         f2.setHorizontalSpacing(10)
@@ -399,8 +400,8 @@ class SettingsWindow(QWidget):
         self.sp_retries = QSpinBox()
         self.sp_retries.setRange(0, 5)
         self.sp_retries.setSuffix(" 次")
-        self.chk_new_task = QCheckBox("每次唤醒新开一个 Qoder 任务（连续对话留在同一个任务里）")
-        f2.addRow("唤醒应答语：", self.ed_wake_reply)
+        self.chk_new_task = QCheckBox("每次激活新开一个 Qoder 任务（连续对话留在同一个任务里）")
+        f2.addRow("激活应答语：", self.ed_wake_reply)
         f2.addRow("连续对话等待：", self.sp_timeout)
         f2.addRow("没听清自动重试：", self.sp_retries)
         f2.addRow("", self.chk_new_task)
@@ -463,7 +464,7 @@ class SettingsWindow(QWidget):
         # ---- 底部按钮 ----
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.btn_wake = QPushButton("立即唤醒小花")
+        self.btn_wake = QPushButton("立即激活小花")
         self.btn_wake.setObjectName("ghost")
         self.btn_wake.clicked.connect(self._wake_now)
         self.btn_log = QPushButton("打开日志")
@@ -656,16 +657,61 @@ class CatTray(QSystemTrayIcon):
     def __init__(self, win):
         super().__init__(make_cat_icon())
         self.win = win
-        self.setToolTip("小花语音助手\n左键：唤醒小花\n右键：打开设置")
+        self.setToolTip("小花语音助手\n左键：激活收音\n右键：菜单")
+        self.menu = QMenu()
+        self.act_toggle = QAction("激活", self.menu)
+        self.act_settings = QAction("设置", self.menu)
+        self.act_quit = QAction("退出", self.menu)
+        self.menu.addAction(self.act_toggle)
+        self.menu.addAction(self.act_settings)
+        self.menu.addAction(self.act_quit)
+        self.act_toggle.triggered.connect(self._toggle_active)
+        self.act_settings.triggered.connect(self.win.open_window)
+        self.act_quit.triggered.connect(self._quit)
+        self.menu.aboutToShow.connect(self._refresh_menu)
+        self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
+        self._refresh_menu()
+
+    def _is_active(self):
+        a = ASSIST.get("a")
+        return a is not None and not a.is_paused()
+
+    def _refresh_menu(self):
+        self.act_toggle.setText("暂停" if self._is_active() else "激活")
+
+    def _activate(self):
+        a = ASSIST.get("a")
+        if a is None:
+            self.win._flash("小花还在加载模型，稍等一下喵")
+            return
+        if a.is_paused():
+            a.request_wake()
+        self._refresh_menu()
+
+    def _toggle_active(self):
+        a = ASSIST.get("a")
+        if a is None:
+            self.win._flash("小花还在加载模型，稍等一下喵")
+            return
+        if a.is_paused():
+            a.request_wake()
+        else:
+            a.set_paused(True)
+        self._refresh_menu()
+
+    def _quit(self):
+        a = ASSIST.get("a")
+        if a is not None:
+            try:
+                a.request_stop()
+            except Exception:
+                pass
+        self.win._quit()
 
     def _on_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            a = ASSIST.get("a")
-            if a is not None:
-                a.request_wake()
-        elif reason == QSystemTrayIcon.Context:
-            self.win.open_window()
+            self._activate()
 
 
 def _run_assistant():
@@ -732,7 +778,7 @@ def main():
     tray.show()
     QTimer.singleShot(
         1500,
-        lambda: tray.showMessage("小花语音助手", "小花已经在托盘待命啦～左键唤醒，右键设置喵", icon, 4000),
+        lambda: tray.showMessage("小花语音助手", "小花已经在托盘待命啦～左键激活，右键菜单喵", icon, 4000),
     )
     threading.Thread(target=_run_assistant, daemon=True).start()
     app.exec()

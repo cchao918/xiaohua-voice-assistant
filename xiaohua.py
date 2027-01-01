@@ -76,14 +76,21 @@ class VoiceAssistant:
 
     def request_wake(self):
         """托盘左键/菜单激活：开始收音。"""
+        was_paused = self._paused.is_set()
         self.wake_requested.set()
         self._paused.clear()
+        if was_paused:
+            self.log("激活: 开始收音")
 
     def set_paused(self, paused):
         if paused:
+            if not self._paused.is_set():
+                self.log("暂停: 停止收音")
             self._paused.set()
             self.wake_requested.clear()
         else:
+            if self._paused.is_set():
+                self.log("激活: 开始收音")
             self._paused.clear()
             self.wake_requested.set()
 
