@@ -38,9 +38,9 @@ class VoiceAssistant:
         self._stop_evt = threading.Event()
         self.log_path = app_env.user_path(self.cfg.get("log_file", "xiaohua.log"))
         try:
-            self.conv_keep_days = int(self.cfg.get("conversation_log_keep_days", 30) or 30)
+            self.conv_keep_days = int(self.cfg.get("conversation_log_keep_days", 35) or 35)
         except (TypeError, ValueError):
-            self.conv_keep_days = 30
+            self.conv_keep_days = 35
         app_env.cleanup_conversation_logs(self.conv_keep_days)
         self.log("加载模型中...")
         m = app_env.res_path(self.cfg["models_dir"])
@@ -163,6 +163,18 @@ class VoiceAssistant:
         if error:
             entry["error"] = error
         app_env.log_conversation(entry, self.conv_keep_days)
+        try:
+            ts = time.strftime("[%H:%M:%S] ")
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(f"{ts}对话[{backend}] 用户: {user_text or ''}\n")
+                if reply:
+                    f.write(f"{ts}对话[{backend}] 助手: {reply}\n")
+                if speech and speech != reply:
+                    f.write(f"{ts}对话[{backend}] 朗读: {speech}\n")
+                if error:
+                    f.write(f"{ts}对话[{backend}] 错误: {error}\n")
+        except OSError:
+            pass
 
     # ---------------- Qoder side ----------------
     def backend_name(self):

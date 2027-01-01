@@ -64,7 +64,7 @@ DEFAULT_CONFIG = {
     "reply_timeout_sec": 900,
     "busy_wait_sec": 240,
     "log_file": "xiaohua.log",
-    "conversation_log_keep_days": 30,
+    "conversation_log_keep_days": 35,
     "llm_url": "http://192.168.3.3:3065/v1",
     "llm_api_key": "",
     "llm_model": "DeepSeek-V4.1-Flash",
@@ -115,7 +115,7 @@ def conv_log_path(day=None):
     return os.path.join(CONV_LOG_DIR, "conversation-%s.log" % day)
 
 
-def cleanup_conversation_logs(keep_days=30):
+def cleanup_conversation_logs(keep_days=35):
     """删除超过 keep_days 天的滚动对话日志。"""
     global _conv_cleaned_day
     today = time.strftime("%Y-%m-%d")
@@ -125,7 +125,7 @@ def cleanup_conversation_logs(keep_days=30):
     try:
         keep = max(1, int(keep_days))
     except (TypeError, ValueError):
-        keep = 30
+        keep = 35
     cutoff = time.time() - keep * 86400
     for name in os.listdir(CONV_LOG_DIR):
         if not (name.startswith("conversation-") and name.endswith(".log")):
@@ -147,15 +147,28 @@ def cleanup_conversation_logs(keep_days=30):
                 pass
 
 
-def log_conversation(entry, keep_days=30):
+def log_conversation(entry, keep_days=35):
     """追加一条对话记录到按天滚动的日志文件，并定期清理过期文件。"""
     try:
         os.makedirs(CONV_LOG_DIR, exist_ok=True)
         if _conv_cleaned_day != time.strftime("%Y-%m-%d"):
             cleanup_conversation_logs(keep_days)
-        rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S")}
-        rec.update(entry)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        app_name = entry.get("app", "")
+        backend = entry.get("backend", "")
+        lines = [f"[{ts}] [{app_name}] [{backend}]"]
+        lines.append("用户：" + str(entry.get("user", "") or ""))
+        if entry.get("reply"):
+            lines.append("助手：" + str(entry["reply"]))
+        speech = entry.get("speech") or ""
+        if speech and speech != entry.get("reply"):
+            lines.append("朗读：" + str(speech))
+        if entry.get("session_id"):
+            lines.append("会话：" + str(entry["session_id"]))
+        if entry.get("error"):
+            lines.append("错误：" + str(entry["error"]))
+        lines.append("-----")
         with open(conv_log_path(), "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.write("\n".join(lines) + "\n")
     except Exception:
         pass

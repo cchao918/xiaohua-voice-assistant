@@ -15,7 +15,7 @@
   - 默认使用微软 Edge 神经网络语音（晓伊），失败时自动回退到系统离线语音（Windows SAPI / Linux espeak-ng）。
 - **连续对话**：一次唤醒后可以连续说多句；没听清自动重试；说「拜拜 / 晚安」或静默超时回到唤醒词监听，说「退出小花」关闭程序。
 - **托盘与设置页**：右键托盘打开全中文设置页，可调音色、语速、音调、唤醒应答语、等待时长、重试次数，支持开机自启。
-- **对话日志**：CLI 命令行与桌面端界面两种后端的对话（用户说的话、完整回复、实际朗读文本、会话号/错误）都会按天滚动写入 `~/.local/share/xiaohua-voice-assistant/conversations/conversation-YYYY-MM-DD.log`（JSONL），默认保留最近 30 天（`conversation_log_keep_days` 可调）。
+- **对话日志**：CLI 命令行与桌面端界面两种后端的对话（用户说的话、完整回复、实际朗读文本、会话号/错误）都会按天滚动写入 `~/.local/share/xiaohua-voice-assistant/conversations/conversation-YYYY-MM-DD.log`（可读文本），同时完整内容也会追加到主日志 `xiaohua.log` / `cli_desktop.log`（设置页「打开日志」可见）；默认保留最近 35 天（`conversation_log_keep_days` 可调，保证至少一个月）。
 - **本地模型整理**：需要模型时可以把办事类回复交给本地 OpenAI 兼容网关精简成口语播报（可选，未配置 key 时自动用本地规则）。
 
 ## 目录结构
