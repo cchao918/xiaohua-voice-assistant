@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Qoder CLI 桌面版
+Comment=托盘启动的本地 Qoder CLI 图形前端
+Exec="/media/chenchao/家庭存储/GitHub/xiaohua-voice-assistant/start_cli_desktop.sh"
+Icon=/media/chenchao/家庭存储/GitHub/xiaohua-voice-assistant/assets/xiaohua.png
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=false

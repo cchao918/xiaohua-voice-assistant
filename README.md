@@ -28,11 +28,14 @@
 | `qoder_ui_linux.py` | Linux X11：Qoder CN 窗口激活、`xdotool` + `xclip` 注入与新建任务 |
 | `qoder_session.py` | 会话 jsonl 解析、回复提取、回复精简与朗读清洗（跨平台） |
 | `qoder_cli.py` | Qoder CLI 后端：查找 `qoderclicn`、拼装参数、运行 print 模式并解析 `stream-json` 输出 |
+| `cli_desktop.py` | Qoder CLI 桌面版：托盘启动的本地 `qoderclicn` 图形前端（聊天、流式输出、工具调用、会话恢复） |
 | `app_env.py` | 配置读写与源码 / 打包运行时的路径统一 |
 | `keywords.txt` | 唤醒词定义 |
 | `assets/xiaohua.ico` / `assets/xiaohua.png` | Windows / Linux 三花猫程序图标 |
 | `start_xiaohua.sh` | Linux 源码启动脚本（使用项目内 `.venv`） |
 | `start_xiaohua_cli.sh` | Linux 源码启动脚本（强制使用 Qoder CLI 后端） |
+| `start_cli_desktop.sh` | 启动 Qoder CLI 桌面版（托盘待命） |
+| `assets/cli-desktop.desktop` | 启动器桌面项（安装到 `~/.local/share/applications/`） |
 | `build_deepin.sh` | deepin/Linux 一键构建：依赖、模型、PyInstaller 打包与 `.deb` |
 | `config.example.json` | 配置示例（不含敏感信息） |
 
@@ -149,6 +152,24 @@ qoderclicn login
 - 或者直接用 CLI 版启动脚本：`./start_xiaohua_cli.sh`（等价于设置 `XIAOHUA_BACKEND=cli` 或传 `--cli`）。
 
 CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，每次唤醒新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」。
+
+## Qoder CLI 桌面版（cli_desktop）
+
+给本机 Qoder CLI 配的图形前端，启动后缩在托盘里，点击托盘小猫图标打开窗口：
+
+```bash
+./start_cli_desktop.sh          # 托盘待命
+./start_cli_desktop.sh --show   # 启动并直接打开窗口
+```
+
+也可以在启动器里搜索「Qoder CLI 桌面版」（已安装桌面项）。
+
+- **流式对话**：以 `qoderclicn --include-partial-messages --output-format stream-json -p` 调用，逐字显示回复，实时展示「正在思考 / 调用工具」状态，工具调用会显示工具名和参数摘要。
+- **会话管理**：连续对话自动 `--resume` 续接；「新建会话」重开；「历史会话」读取当前目录的 `qoderclicn --list-sessions` 列表并恢复。
+- **随时停止**：运行中点「停止」会结束当前 CLI 进程。
+- **托盘**：关闭窗口只缩到托盘，右键菜单可打开窗口 / 新建会话 / 退出；左键点击托盘图标切换窗口显示。
+- **设置**：CLI 路径、工作目录、模型、权限模式、最大轮数、回复超时、允许/禁止工具、额外参数、开机自启（写入 XDG autostart），配置保存在 `~/.config/xiaohua-voice-assistant/cli_desktop.json`。
+- **界面**：全中文，粉橘色三花猫主题，与语音助手设置页风格一致。
 
 ## 配置说明（config.json）
 

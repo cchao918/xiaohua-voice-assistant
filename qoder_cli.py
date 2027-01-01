@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import subprocess
@@ -54,8 +55,10 @@ def cli_version(cfg, timeout=10):
     return False, f"返回码 {r.returncode}：{ver or '无输出'}"
 
 
-def build_args(cfg, exe, text, session_id=None):
+def build_args(cfg, exe, text, session_id=None, partial=False):
     args = [exe, "--output-format", "stream-json"]
+    if partial:
+        args.append("--include-partial-messages")
     cwd = (cfg.get("cli_cwd") or "").strip()
     if cwd:
         args += ["-w", os.path.expanduser(cwd)]
@@ -86,6 +89,35 @@ def build_args(cfg, exe, text, session_id=None):
         args += shlex.split(extra)
     args += ["-p", text]
     return args
+
+
+def list_sessions(cfg, timeout=15):
+    """列出当前工作目录的历史会话，返回 [{title, when, session_id}]。"""
+    exe = find_cli(cfg)
+    if not exe:
+        return []
+    cwd = (cfg.get("cli_cwd") or "").strip()
+    cwd = os.path.expanduser(cwd) if cwd else os.path.expanduser("~")
+    if not os.path.isdir(cwd):
+        cwd = os.path.expanduser("~")
+    try:
+        r = subprocess.run(
+            [exe, "--list-sessions"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except Exception:
+        return []
+    out = []
+    for line in (r.stdout or "").splitlines():
+        m = re.match(r"^\s*\d+\.\s+(.*?)\s+\(([^)]*)\)\s+\[([0-9a-fA-F-]+)\]\s*$", line)
+        if m:
+            out.append({"title": m.group(1).strip(), "when": m.group(2).strip(), "session_id": m.group(3)})
+    return out
 
 
 class _State:
