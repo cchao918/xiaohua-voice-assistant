@@ -43,7 +43,7 @@ DEFAULT_CONFIG = {
     "max_task_speak_chars": 300,
     "qoder_window_title": "Qoder CN",
     "projects_dir": "",
-    "backend": "desktop",
+    "backend": "cli",
     "cli_command": "",
     "cli_cwd": "",
     "cli_model": "",

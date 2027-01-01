@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=小花语音助手 CLI 版
-Comment=语音唤醒并对话 Qoder CLI
-Exec="/media/chenchao/家庭存储/GitHub/xiaohua-voice-assistant/start_cli_desktop.sh"
-Icon=/media/chenchao/家庭存储/GitHub/xiaohua-voice-assistant/assets/xiaohua-cli.png
-Terminal=false
-Categories=Utility;Accessibility;
-StartupNotify=false

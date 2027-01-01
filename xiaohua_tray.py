@@ -117,7 +117,7 @@ def set_autostart(enable):
             "[Desktop Entry]",
             "Type=Application",
             "Name=小花语音助手",
-            "Comment=语音对话 Qoder CN",
+            "Comment=语音唤醒并对话 Qoder CLI / Qoder CN",
             f"Exec={autostart_cmd()}",
         ]
         if icon:
@@ -322,15 +322,15 @@ class SettingsWindow(QWidget):
         v1.addWidget(self.lbl_wake_hint)
         root.addWidget(g1)
 
-        # ---- Qoder CLI ----
-        gcli = QGroupBox("Qoder CLI（命令行交互）")
+        # ---- Qoder 交互方式 ----
+        gcli = QGroupBox("Qoder 交互方式（默认 CLI，可切换桌面端注入）")
         fcli = QFormLayout(gcli)
         fcli.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         fcli.setHorizontalSpacing(10)
         fcli.setVerticalSpacing(5)
         self.cb_backend = QComboBox()
-        self.cb_backend.addItem("Qoder 桌面端（自动注入窗口）", "desktop")
-        self.cb_backend.addItem("Qoder CLI（命令行 print 模式）", "cli")
+        self.cb_backend.addItem("Qoder CLI（命令行交互，默认）", "cli")
+        self.cb_backend.addItem("Qoder 桌面端注入（自动操作窗口）", "desktop")
         self.ed_cli_command = QLineEdit()
         self.ed_cli_command.setPlaceholderText("留空自动检测（qodercn / qoderclicn / qoder）")
         self.ed_cli_cwd = QLineEdit()
@@ -358,7 +358,7 @@ class SettingsWindow(QWidget):
         row_cli_test = QHBoxLayout()
         row_cli_test.addWidget(self.btn_test_cli)
         row_cli_test.addStretch(1)
-        lbl_cli_hint = QLabel("首次使用请先在终端运行 qoderclicn login 登录；命令行模式会直接复用本机 CLI 配置。")
+        lbl_cli_hint = QLabel("默认使用 Qoder CLI（首次使用请先在终端运行 qoderclicn login 登录）；也可以切换为 Qoder 桌面端注入，自动操作 Qoder CN 窗口。")
         lbl_cli_hint.setObjectName("hint")
         lbl_cli_hint.setWordWrap(True)
         fcli.addRow("交互方式：", self.cb_backend)
@@ -528,7 +528,7 @@ class SettingsWindow(QWidget):
         self.sp_rate.setValue(_parse_rate(cfg.get("tts_rate", "+8%")))
         self.sp_pitch.setValue(_parse_pitch(cfg.get("tts_pitch", "+15Hz")))
         self.sp_maxchars.setValue(int(cfg.get("max_speak_chars", 1500)))
-        bidx = self.cb_backend.findData(cfg.get("backend", "desktop"))
+        bidx = self.cb_backend.findData(cfg.get("backend", app_env.DEFAULT_CONFIG["backend"]))
         self.cb_backend.setCurrentIndex(max(0, bidx))
         self.ed_cli_command.setText(cfg.get("cli_command", ""))
         self.ed_cli_cwd.setText(cfg.get("cli_cwd", ""))
@@ -800,6 +800,8 @@ def main():
     tray = CatTray(win)
     win.tray = tray
     tray.show()
+    if "--settings" in sys.argv:
+        win.open_window()
     ww = cfg.get("wake_word") or app_env.DEFAULT_WAKE_WORD
     QTimer.singleShot(
         1500,

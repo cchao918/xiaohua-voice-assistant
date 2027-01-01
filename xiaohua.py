@@ -175,9 +175,8 @@ class VoiceAssistant:
             pass
 
     def _log_conv(self, backend, user_text, reply="", speech="", session_id="", error=""):
-        app_name = "cli_desktop" if os.path.basename(self.log_path).startswith("cli_desktop") else "xiaohua"
         entry = {
-            "app": app_name,
+            "app": "xiaohua",
             "backend": backend,
             "user": user_text or "",
             "reply": reply or "",
@@ -203,7 +202,7 @@ class VoiceAssistant:
 
     # ---------------- Qoder side ----------------
     def backend_name(self):
-        return (self.cfg.get("backend") or "desktop").strip().lower()
+        return (self.cfg.get("backend") or app_env.DEFAULT_CONFIG["backend"]).strip().lower()
 
     def qoder_worker(self):
         ui = None
