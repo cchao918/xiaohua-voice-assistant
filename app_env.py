@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -63,6 +64,7 @@ DEFAULT_CONFIG = {
     "reply_timeout_sec": 900,
     "busy_wait_sec": 240,
     "log_file": "xiaohua.log",
+    "conversation_log_keep_days": 30,
     "llm_url": "http://192.168.3.3:3065/v1",
     "llm_api_key": "",
     "llm_model": "DeepSeek-V4.1-Flash",
@@ -102,3 +104,58 @@ def save_config(cfg):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+CONV_LOG_DIR = os.path.join(LOG_DIR, "conversations")
+_conv_cleaned_day = None
+
+
+def conv_log_path(day=None):
+    day = day or time.strftime("%Y-%m-%d")
+    return os.path.join(CONV_LOG_DIR, "conversation-%s.log" % day)
+
+
+def cleanup_conversation_logs(keep_days=30):
+    """删除超过 keep_days 天的滚动对话日志。"""
+    global _conv_cleaned_day
+    today = time.strftime("%Y-%m-%d")
+    _conv_cleaned_day = today
+    if not os.path.isdir(CONV_LOG_DIR):
+        return
+    try:
+        keep = max(1, int(keep_days))
+    except (TypeError, ValueError):
+        keep = 30
+    cutoff = time.time() - keep * 86400
+    for name in os.listdir(CONV_LOG_DIR):
+        if not (name.startswith("conversation-") and name.endswith(".log")):
+            continue
+        p = os.path.join(CONV_LOG_DIR, name)
+        try:
+            day_str = name[len("conversation-") : -len(".log")]
+            day_ts = time.mktime(time.strptime(day_str, "%Y-%m-%d"))
+            old = day_ts < cutoff
+        except Exception:
+            try:
+                old = os.path.getmtime(p) < cutoff
+            except OSError:
+                continue
+        if old:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def log_conversation(entry, keep_days=30):
+    """追加一条对话记录到按天滚动的日志文件，并定期清理过期文件。"""
+    try:
+        os.makedirs(CONV_LOG_DIR, exist_ok=True)
+        if _conv_cleaned_day != time.strftime("%Y-%m-%d"):
+            cleanup_conversation_logs(keep_days)
+        rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+        rec.update(entry)
+        with open(conv_log_path(), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass

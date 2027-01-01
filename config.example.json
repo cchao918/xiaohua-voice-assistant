@@ -40,5 +40,6 @@
   "llm_url": "http://192.168.3.3:3065/v1",
   "llm_api_key": "",
   "llm_model": "DeepSeek-V4.1-Flash",
-  "llm_timeout_sec": 15
+  "llm_timeout_sec": 15,
+  "conversation_log_keep_days": 30
 }

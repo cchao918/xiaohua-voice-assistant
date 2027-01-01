@@ -37,6 +37,11 @@ class VoiceAssistant:
         self._paused = threading.Event()
         self._stop_evt = threading.Event()
         self.log_path = app_env.user_path(self.cfg.get("log_file", "xiaohua.log"))
+        try:
+            self.conv_keep_days = int(self.cfg.get("conversation_log_keep_days", 30) or 30)
+        except (TypeError, ValueError):
+            self.conv_keep_days = 30
+        app_env.cleanup_conversation_logs(self.conv_keep_days)
         self.log("加载模型中...")
         m = app_env.res_path(self.cfg["models_dir"])
         self.kws = vio.make_kws(m, app_env.res_path(self.cfg["keywords_file"]))
@@ -144,6 +149,21 @@ class VoiceAssistant:
         except OSError:
             pass
 
+    def _log_conv(self, backend, user_text, reply="", speech="", session_id="", error=""):
+        app_name = "cli_desktop" if os.path.basename(self.log_path).startswith("cli_desktop") else "xiaohua"
+        entry = {
+            "app": app_name,
+            "backend": backend,
+            "user": user_text or "",
+            "reply": reply or "",
+            "speech": speech or "",
+        }
+        if session_id:
+            entry["session_id"] = session_id
+        if error:
+            entry["error"] = error
+        app_env.log_conversation(entry, self.conv_keep_days)
+
     # ---------------- Qoder side ----------------
     def backend_name(self):
         return (self.cfg.get("backend") or "desktop").strip().lower()
@@ -176,6 +196,7 @@ class VoiceAssistant:
         res = cli.ask(text, log=self.log)
         if not res.get("ok"):
             self.log("CLI 失败:", res.get("error"))
+            self._log_conv("cli", text, error=res.get("error") or "CLI 失败")
             self.tts.say(res.get("error") or "命令行没回复，请检查一下 Qoder CLI")
             return
         reply = res.get("reply") or ""
@@ -188,6 +209,7 @@ class VoiceAssistant:
         else:
             self.log("CLI 收到回复:", reply[:120].replace("\n", " "))
             speech = clean_for_speech(reply, cfg.get("max_speak_chars", 1500))
+        self._log_conv("cli", text, reply=reply, speech=speech, session_id=res.get("session_id") or "")
         self.tts.say(speech, wait=True)
 
     def _handle_command(self, ui, text, new_task=False):
@@ -205,9 +227,11 @@ class VoiceAssistant:
         ok, reason = ui.inject(text, wait_idle_sec=cfg.get("busy_wait_sec", 240), log=self.log)
         self.log(f"注入结果: ok={ok} reason={reason}")
         if reason == "draft":
+            self._log_conv("desktop", text, error="输入框里有字，未发送")
             self.tts.say(cfg.get("draft_prompt", "输入框里有字，先不发送"))
             return
         if not ok:
+            self._log_conv("desktop", text, error=f"注入失败: {reason}")
             self.tts.say("消息没发出去，请检查一下 Qoder 窗口")
             return
         path = None
@@ -227,6 +251,7 @@ class VoiceAssistant:
                     time.sleep(0.3)
         if not path:
             self.log("发送确认失败")
+            self._log_conv("desktop", text, error="发送确认失败")
             self.tts.say("消息好像没发出去，请看看 Qoder 窗口")
             return
         self.log("已发送到会话:", os.path.basename(path))
@@ -249,9 +274,13 @@ class VoiceAssistant:
                     else:
                         self.log("收到回复:", reply[:120].replace("\n", " "))
                         speech = clean_for_speech(reply, cfg.get("max_speak_chars", 1500))
+                    self._log_conv(
+                        "desktop", text, reply=reply, speech=speech, session_id=os.path.basename(path)
+                    )
                     self.tts.say(speech, wait=True)
                     return
         self.log("等待回复超时")
+        self._log_conv("desktop", text, error="等待回复超时")
         self.tts.say("等了好久还没回复，我先不念啦")
 
     # ---------------- Voice side ----------------
