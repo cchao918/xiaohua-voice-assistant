@@ -28,13 +28,13 @@
 | `qoder_ui_linux.py` | Linux X11：Qoder CN 窗口激活、`xdotool` + `xclip` 注入与新建任务 |
 | `qoder_session.py` | 会话 jsonl 解析、回复提取、回复精简与朗读清洗（跨平台） |
 | `qoder_cli.py` | Qoder CLI 后端：查找 `qoderclicn`、拼装参数、运行 print 模式并解析 `stream-json` 输出 |
-| `cli_desktop.py` | Qoder CLI 桌面版：托盘启动的本地 `qoderclicn` 图形前端（聊天、流式输出、工具调用、会话恢复） |
+| `cli_desktop.py` | 小花语音助手 CLI 版：与桌面端版几乎一致的托盘/设置界面与语音流程，后端对接本地 `qoderclicn` |
 | `app_env.py` | 配置读写与源码 / 打包运行时的路径统一 |
 | `keywords.txt` | 唤醒词定义 |
 | `assets/xiaohua.ico` / `assets/xiaohua.png` | Windows / Linux 三花猫程序图标 |
 | `start_xiaohua.sh` | Linux 源码启动脚本（使用项目内 `.venv`） |
 | `start_xiaohua_cli.sh` | Linux 源码启动脚本（强制使用 Qoder CLI 后端） |
-| `start_cli_desktop.sh` | 启动 Qoder CLI 桌面版（托盘待命） |
+| `start_cli_desktop.sh` | 启动小花语音助手 CLI 版（托盘待命） |
 | `assets/cli-desktop.desktop` | 启动器桌面项（安装到 `~/.local/share/applications/`） |
 | `build_deepin.sh` | deepin/Linux 一键构建：依赖、模型、PyInstaller 打包与 `.deb` |
 | `config.example.json` | 配置示例（不含敏感信息） |
@@ -153,24 +153,22 @@ qoderclicn login
 
 CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，每次唤醒新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」。
 
-## Qoder CLI 桌面版（cli_desktop）
+## 小花语音助手 CLI 版（cli_desktop）
 
-给本机 Qoder CLI 配的图形前端，启动后缩在托盘里，点击托盘小猫图标打开窗口：
+和桌面端版几乎完全一样的小花语音助手（同样的托盘小猫、唤醒词、离线识别、朗读、设置页与配置项），区别只是把对接 Qoder 桌面端换成调用本机 Qoder CLI（`qoderclicn`），不需要打开 Qoder 窗口：
 
 ```bash
-./start_cli_desktop.sh          # 托盘待命
-./start_cli_desktop.sh --show   # 启动并直接打开窗口
+./start_cli_desktop.sh            # 托盘待命
+./start_cli_desktop.sh --settings # 托盘待命并打开设置页
 ```
 
-也可以在启动器里搜索「Qoder CLI 桌面版」（已安装桌面项）。
+也可以在启动器里搜索「小花语音助手 CLI 版」（已安装桌面项）。
 
-- **流式对话**：以 `qoderclicn --include-partial-messages --output-format stream-json -p` 调用，逐字显示回复，实时展示「正在思考 / 调用工具」状态，工具调用会显示工具名和参数摘要。
-- **会话管理**：连续对话自动 `--resume` 续接；「新建会话」重开；「历史会话」读取当前目录的 `qoderclicn --list-sessions` 列表并恢复。
-- **随时停止**：运行中点「停止」会结束当前 CLI 进程。
-- **托盘**：关闭窗口只缩到托盘，左键点击托盘图标切换窗口显示；右键菜单三项：**激活 / 暂停**（激活状态下麦克风收音，说「小花小花」唤醒后直接说指令，识别结果自动填入并发送给 Qoder CLI；暂停会释放麦克风）、**设置**、**退出**。
-- **语音收音**：与语音助手共用 `models/` 离线模型（KWS 唤醒 + VAD 断句 + SenseVoice 识别），状态栏会显示「等待唤醒词 / 听到唤醒词，请说指令 / 没听清」；收音开关保存在配置 `voice_active`，默认开启。
-- **设置**：CLI 路径、工作目录、模型、权限模式、最大轮数、回复超时、允许/禁止工具、额外参数、开机自启（写入 XDG autostart），配置保存在 `~/.config/xiaohua-voice-assistant/cli_desktop.json`。
-- **界面**：全中文，粉橘色三花猫主题，与语音助手设置页风格一致。
+- **语音流程与桌面端版一致**：喊「小花小花」唤醒 → 播放唤醒应答语 → 连续对话 / 没听清自动重试 / 说「拜拜」结束 / 说「退出小花」退出 → 回复自动朗读；办事类回复精简播报。
+- **托盘右键三菜单**：**激活 / 暂停**（暂停时停止收音并释放麦克风，激活后恢复听唤醒词；状态存配置 `voice_active`）、**设置**、**退出**。左键点击托盘小猫图标唤醒小花。
+- **对接 Qoder CLI**：以 `qoderclicn --output-format stream-json -p` 调用并解析回复与工具调用；每次唤醒新开会话（由 `new_task_per_wake` 控制），连续对话自动 `--resume` 续接。
+- **设置页**：与桌面端版同款分组（常规、唤醒与对话、提示语、音色与朗读），把「交互方式」换成固定的 Qoder CLI 配置组（CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具、额外参数、检测 CLI）。
+- **配置位置**：`~/.config/xiaohua-voice-assistant/cli_desktop.json`，字段与桌面端版 `config.json` 一致，`backend` 固定为 `cli`；日志 `~/.local/share/xiaohua-voice-assistant/cli_desktop.log`。
 
 ## 配置说明（config.json）
 

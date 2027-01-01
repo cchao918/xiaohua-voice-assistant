@@ -1,88 +1,61 @@
-"""Qoder CLI 桌面版（cli_desktop）：托盘启动的本地 qoderclicn 图形前端。"""
-import html
+"""小花语音助手 CLI 版 · 托盘与设置界面（与桌面端版几乎一致，只是对接 Qoder CLI）。"""
 import json
 import os
-import re
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QPainter
+IS_WINDOWS = sys.platform == "win32"
+if IS_WINDOWS:
+    import ctypes
+    import winreg
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+import app_env
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDialog,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSpinBox,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, BASE)
+from xiaohua_tray import STYLE, VOICES, _parse_pitch, _parse_rate, make_cat_icon
 
-import app_env
-import qoder_cli
-from qoder_cli import build_args, cli_version, find_cli, list_sessions
-from xiaohua_tray import STYLE, make_cat_icon
-
-CONFIG_PATH = os.path.join(app_env.CONFIG_DIR, "cli_desktop.json")
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APP_NAME = "XiaohuaVoiceAssistantCLI"
 LINUX_AUTOSTART = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
     "autostart",
-    "cli-desktop.desktop",
+    "xiaohua-voice-assistant-cli.desktop",
 )
 LOCK_FH = None
+CONFIG_PATH = os.path.join(app_env.CONFIG_DIR, "cli_desktop.json")
 
-DEFAULT_CFG = {
-    "cli_command": "",
-    "cli_cwd": "",
-    "cli_model": "",
-    "cli_permission_mode": "default",
-    "cli_max_turns": 0,
-    "cli_allowed_tools": "",
-    "cli_disallowed_tools": "",
-    "cli_extra_args": "",
-    "reply_timeout_sec": 900,
-    "autostart": False,
-    "voice_active": True,
-    "models_dir": "models",
-    "keywords_file": "keywords.txt",
-    "input_device": None,
-}
+DEFAULT_CFG = dict(app_env.DEFAULT_CONFIG)
+DEFAULT_CFG.update({"backend": "cli", "log_file": "cli_desktop.log", "voice_active": True})
 
-EXTRA_STYLE = """
-QWidget#root, QDialog#settingsRoot { background: #FFF6F0; }
-QWidget#chatInner { background: #FFF6F0; }
-QScrollArea#chatScroll { background: #FFF6F0; border: none; }
-QLabel#bubbleUser { background: #FFE4DA; border-radius: 12px; padding: 10px 12px; color: #4A3B36; }
-QLabel#bubbleAssistant { background: #FFFFFF; border: 1px solid #F3D9C9; border-radius: 12px; padding: 10px 12px; color: #4A3B36; }
-QLabel#bubbleTool { background: #FFF0EA; border: 1px dashed #EFD3C2; border-radius: 8px; padding: 6px 10px; color: #B07A66; font-size: 12px; }
-QLabel#bubbleSystem { color: #B59A8E; font-size: 12px; padding: 2px 4px; }
-QLabel#bubbleError { background: #FFECEC; border: 1px solid #FFC9C9; border-radius: 10px; padding: 8px 10px; color: #C05050; }
-QLabel#who { color: #E8758A; font-weight: bold; font-size: 12px; }
-QLabel#statusLine { color: #B59A8E; font-weight: normal; }
-QLabel#voiceTag { color: #E8758A; font-weight: bold; }
-QPlainTextEdit#input { background: #FFFBF8; border: 1px solid #EFD3C2; border-radius: 10px; padding: 6px; color: #4A3B36; }
-QPushButton#send { background: #FFB3C1; color: #FFFFFF; border: none; border-radius: 10px; padding: 10px 20px; font-weight: bold; }
-QPushButton#send:hover { background: #FF9FB0; }
-QPushButton#stop { background: #FFF0EA; color: #D97A8C; border: 1px solid #F3D9C9; border-radius: 10px; padding: 10px 16px; }
-QPushButton#stop:hover { background: #FFE4DA; }
-"""
+ASSIST = {"ready": False, "a": None}
+ACTIVE = {"active": True}
 
 
 def load_cfg():
@@ -95,16 +68,44 @@ def load_cfg():
                 cfg.update(data)
         except Exception:
             pass
+    cfg["backend"] = "cli"
+    if not cfg.get("projects_dir"):
+        cfg["projects_dir"] = os.path.join(os.path.expanduser("~"), ".qoder-cn", "projects")
     return cfg
 
 
 def save_cfg(cfg):
     os.makedirs(app_env.CONFIG_DIR, exist_ok=True)
+    cfg = dict(cfg)
+    cfg["backend"] = "cli"
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 
+def log_path():
+    return app_env.user_path(load_cfg().get("log_file", "cli_desktop.log"))
+
+
+def icon_path():
+    if IS_WINDOWS:
+        return os.path.join(BASE, "assets", "xiaohua.ico")
+    if app_env.FROZEN:
+        installed = "/usr/share/icons/hicolor/256x256/apps/xiaohua-voice-assistant.png"
+        if os.path.exists(installed):
+            return installed
+    for p in (os.path.join(BASE, "assets", "xiaohua.png"), os.path.join(app_env.RES_DIR, "assets", "xiaohua.png")):
+        if os.path.exists(p):
+            return p
+    return ""
+
+
 def autostart_cmd():
+    if IS_WINDOWS:
+        if app_env.FROZEN:
+            return f'"{sys.executable}"'
+        pyw = os.path.join(BASE, ".venv", "Scripts", "pythonw.exe")
+        script = os.path.join(BASE, "cli_desktop.py")
+        return f'"{pyw}" "{script}"'
     if app_env.FROZEN:
         return f'"{sys.executable}"'
     launcher = os.path.join(BASE, "start_cli_desktop.sh")
@@ -114,17 +115,27 @@ def autostart_cmd():
 
 
 def set_autostart(enable):
+    if IS_WINDOWS:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if enable:
+                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_cmd())
+            else:
+                try:
+                    winreg.DeleteValue(k, APP_NAME)
+                except FileNotFoundError:
+                    pass
+        return
     if enable:
         os.makedirs(os.path.dirname(LINUX_AUTOSTART), exist_ok=True)
-        icon = os.path.join(BASE, "assets", "xiaohua.png")
+        icon = icon_path()
         lines = [
             "[Desktop Entry]",
             "Type=Application",
-            "Name=Qoder CLI 桌面版",
-            "Comment=托盘启动的本地 Qoder CLI 图形前端",
+            "Name=小花语音助手 CLI 版",
+            "Comment=语音唤醒并对话 Qoder CLI",
             f"Exec={autostart_cmd()}",
         ]
-        if os.path.exists(icon):
+        if icon:
             lines.append(f"Icon={icon}")
         lines += ["Terminal=false", "X-GNOME-Autostart-enabled=true", "Hidden=false"]
         with open(LINUX_AUTOSTART, "w", encoding="utf-8") as f:
@@ -137,910 +148,408 @@ def set_autostart(enable):
 
 
 def is_autostart():
-    return os.path.exists(LINUX_AUTOSTART)
-
-
-def md_to_html(text):
-    """极简 Markdown -> Qt 富文本 HTML。"""
-    t = (text or "").replace("\r\n", "\n")
-    blocks = []
-    parts = re.split(r"```[a-zA-Z0-9_-]*\n?", t)
-    for i, part in enumerate(parts):
-        if i % 2 == 1:
-            blocks.append(
-                "<pre style='background:#F7F1EC; border-radius:6px; padding:8px; white-space:pre-wrap;'>"
-                + html.escape(part.rstrip("\n"))
-                + "</pre>"
-            )
-            continue
-        if not part:
-            continue
-        esc = html.escape(part)
-        esc = re.sub(r"`([^`\n]+)`", r"<code style='background:#F7F1EC;'>\1</code>", esc)
-        esc = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", esc)
-        esc = re.sub(r"(?m)^\s{0,3}#{1,6}\s*(.+)$", r"<b>\1</b>", esc)
-        esc = re.sub(r"(?m)^\s*[-*+]\s+(.+)$", r"• \1", esc)
-        esc = re.sub(
-            r"(https?://[^\s<]+)",
-            r"<a href='\1' style='color:#E8758A;'>\1</a>",
-            esc,
-        )
-        esc = esc.replace("\n", "<br>")
-        blocks.append(esc)
-    return "<div>" + "".join(blocks) + "</div>"
-
-
-def summarize_tool_input(inp):
-    if not isinstance(inp, dict):
-        return ""
-    for key in ("command", "file_path", "path", "pattern", "query", "url", "description"):
-        v = inp.get(key)
-        if isinstance(v, str) and v.strip():
-            s = v.strip().replace("\n", " ")
-            return s[:100] + ("…" if len(s) > 100 else "")
+    if IS_WINDOWS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as k:
+                v, _ = winreg.QueryValueEx(k, APP_NAME)
+                return v == autostart_cmd()
+        except OSError:
+            return False
+    if not os.path.exists(LINUX_AUTOSTART):
+        return False
     try:
-        s = json.dumps(inp, ensure_ascii=False)
-    except Exception:
-        s = str(inp)
-    return s[:100] + ("…" if len(s) > 100 else "")
+        with open(LINUX_AUTOSTART, "r", encoding="utf-8") as f:
+            content = f.read()
+    except OSError:
+        return False
+    return "Hidden=true" not in content
 
 
-class RunWorker(QThread):
-    signal = Signal(dict)
-
-    def __init__(self, args, cwd, timeout=900):
-        super().__init__()
-        self.args = args
-        self.cwd = cwd
-        self.timeout = float(timeout)
-        self.proc = None
-        self._cancel = False
-
-    def cancel(self):
-        self._cancel = True
-        p = self.proc
-        if p is not None and p.poll() is None:
-            try:
-                p.kill()
-            except Exception:
-                pass
-
-    def run(self):
-        env = os.environ.copy()
-        env.setdefault("NO_COLOR", "1")
-        try:
-            self.proc = subprocess.Popen(
-                self.args,
-                cwd=self.cwd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-            )
-        except Exception as e:
-            self.signal.emit({"kind": "error", "message": f"启动 Qoder CLI 失败：{e}"})
-            self.signal.emit({"kind": "done", "returncode": -1})
-            return
-
-        import queue
-        import threading
-
-        lines = queue.Queue()
-        stderr_buf = []
-
-        def _out():
-            try:
-                for ln in self.proc.stdout:
-                    lines.put(ln)
-            finally:
-                lines.put(None)
-
-        def _err():
-            try:
-                for ln in self.proc.stderr:
-                    stderr_buf.append(ln)
-                    if len(stderr_buf) > 200:
-                        del stderr_buf[:100]
-            except Exception:
-                pass
-
-        threading.Thread(target=_out, daemon=True).start()
-        threading.Thread(target=_err, daemon=True).start()
-
-        streamed_any = False
-        shown_any = False
-        seen_tools = set()
-        session_id = None
-        is_error = False
-        error_text = ""
-        result_text = ""
-        deadline = time.time() + self.timeout
-        timed_out = False
-
-        while True:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                timed_out = True
-                break
-            try:
-                item = lines.get(timeout=min(0.3, remaining))
-            except queue.Empty:
-                if self.proc.poll() is not None and lines.empty():
-                    continue
-                continue
-            if item is None:
-                break
-            s = item.strip()
-            if not s:
-                continue
-            try:
-                ev = json.loads(s)
-            except Exception:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            typ = ev.get("type")
-            if typ == "system":
-                sid = ev.get("session_id")
-                if sid and sid != session_id:
-                    session_id = sid
-                    self.signal.emit({"kind": "init", "session_id": sid, "model": ev.get("model", "")})
-            elif typ == "stream_event":
-                inner = ev.get("event") or {}
-                it = inner.get("type")
-                if it == "content_block_start":
-                    cb = inner.get("content_block") or {}
-                    ct = cb.get("type")
-                    if ct == "text":
-                        self.signal.emit({"kind": "text_done"})
-                    elif ct == "tool_use":
-                        self.signal.emit({"kind": "text_done"})
-                        self.signal.emit({"kind": "tool_start", "name": cb.get("name") or ""})
-                    elif ct == "thinking":
-                        self.signal.emit({"kind": "status", "text": "正在思考…"})
-                elif it == "content_block_delta":
-                    d = inner.get("delta") or {}
-                    if d.get("type") == "text_delta" and d.get("text"):
-                        streamed_any = True
-                        shown_any = True
-                        self.signal.emit({"kind": "delta", "text": d["text"]})
-            elif typ == "assistant":
-                msg = ev.get("message") or {}
-                for b in msg.get("content") or []:
-                    if not isinstance(b, dict):
-                        continue
-                    if b.get("type") == "text":
-                        t = (b.get("text") or "").strip()
-                        if t and not streamed_any:
-                            shown_any = True
-                            self.signal.emit({"kind": "assistant_text", "text": t})
-                    elif b.get("type") == "tool_use":
-                        tid = b.get("id") or ""
-                        if tid in seen_tools:
-                            continue
-                        seen_tools.add(tid)
-                        self.signal.emit({"kind": "text_done"})
-                        self.signal.emit(
-                            {
-                                "kind": "tool",
-                                "name": b.get("name") or "",
-                                "summary": summarize_tool_input(b.get("input") or {}),
-                            }
-                        )
-                    elif b.get("type") == "thinking":
-                        self.signal.emit({"kind": "status", "text": "正在思考…"})
-            elif typ == "result":
-                sid = ev.get("session_id")
-                if sid:
-                    session_id = sid
-                res = ev.get("result")
-                if isinstance(res, str) and res.strip():
-                    result_text = res.strip()
-                subtype = ev.get("subtype")
-                if ev.get("is_error") or (subtype and subtype != "success"):
-                    is_error = True
-                    error_text = result_text or ev.get("error_message") or ev.get("error") or str(subtype or "执行失败")
-
-        if timed_out:
-            try:
-                self.proc.kill()
-            except Exception:
-                pass
-        try:
-            rc = self.proc.wait(timeout=5)
-        except Exception:
-            try:
-                self.proc.kill()
-            except Exception:
-                pass
-            rc = self.proc.poll() if self.proc.poll() is not None else -1
-        time.sleep(0.05)
-        stderr_tail = "".join(stderr_buf[-20:]).strip()
-
-        if self._cancel:
-            self.signal.emit({"kind": "done", "cancelled": True, "returncode": rc, "session_id": session_id})
-            return
-        if timed_out:
-            self.signal.emit({"kind": "error", "message": "等待 Qoder CLI 回复超时"})
-        elif is_error or not (shown_any or result_text):
-            blob = f"{error_text}\n{stderr_tail}".lower()
-            if "not logged in" in blob or "未登录" in blob or "/login" in blob:
-                msg = "Qoder CLI 还没登录，请先在终端运行 qoderclicn login 完成登录"
-            else:
-                msg = (error_text or stderr_tail or "Qoder CLI 没有返回内容").strip()[:300]
-            self.signal.emit({"kind": "error", "message": msg})
-        elif result_text and not shown_any:
-            self.signal.emit({"kind": "assistant_text", "text": result_text})
-        self.signal.emit(
-            {
-                "kind": "result",
-                "result": result_text,
-                "session_id": session_id,
-                "is_error": is_error,
-                "returncode": rc,
-            }
-        )
-        self.signal.emit({"kind": "done", "cancelled": False, "returncode": rc, "session_id": session_id})
-
-
-class ChatView(QScrollArea):
+class SettingsWindow(QWidget):
     def __init__(self):
         super().__init__()
-        self.setObjectName("chatScroll")
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inner = QWidget()
-        inner.setObjectName("chatInner")
-        self.vbox = QVBoxLayout(inner)
-        self.vbox.setContentsMargins(14, 12, 14, 12)
-        self.vbox.setSpacing(8)
-        self.vbox.addStretch(1)
-        self.setWidget(inner)
-        self._stream_bubble = None
-        self._stream_text = ""
-
-    def _insert(self, widget):
-        self.vbox.insertWidget(self.vbox.count() - 1, widget)
-
-    @staticmethod
-    def _bubble_width(html_text):
-        plain = re.sub(r"<[^>]+>", "", html_text or "")
-        plain = html.unescape(plain)
-        longest = max((len(ln) for ln in plain.split("\n")), default=0)
-        return min(620, max(220, int(longest * 13.5) + 36))
-
-    def _scroll_bottom(self):
-        sb = self.verticalScrollBar()
-        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
-
-    def _add_bubble(self, html_text, obj_name, align="left", who=None):
-        row = QWidget()
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        if who:
-            lbl_who = QLabel(who)
-            lbl_who.setObjectName("who")
-            col.addWidget(lbl_who)
-        bubble = QLabel(html_text)
-        bubble.setObjectName(obj_name)
-        bubble.setTextFormat(Qt.RichText)
-        bubble.setWordWrap(True)
-        bubble.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
-        bubble.setOpenExternalLinks(True)
-        bubble.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
-        bubble.setMaximumWidth(620)
-        bubble.setMinimumWidth(self._bubble_width(html_text))
-        col.addWidget(bubble)
-        if align == "right":
-            h.addStretch(1)
-            h.addLayout(col)
-        else:
-            h.addLayout(col)
-            h.addStretch(1)
-        self._insert(row)
-        self._scroll_bottom()
-        return bubble
-
-    def add_user(self, text):
-        self.end_assistant()
-        esc = html.escape(text).replace("\n", "<br>")
-        self._add_bubble(esc, "bubbleUser", align="right", who="你")
-
-    def add_system(self, text):
-        esc = html.escape(text)
-        self._add_bubble(esc, "bubbleSystem", align="left")
-
-    def add_error(self, text):
-        self.end_assistant()
-        esc = html.escape(text).replace("\n", "<br>")
-        self._add_bubble(esc, "bubbleError", align="left")
-
-    def add_tool(self, name, summary):
-        self.end_assistant()
-        txt = f"🔧 调用工具：<b>{html.escape(name or '工具')}</b>"
-        if summary:
-            txt += f"<br><span style='color:#B59A8E;'>{html.escape(summary)}</span>"
-        self._add_bubble(txt, "bubbleTool", align="left")
-
-    def start_assistant(self):
-        if self._stream_bubble is not None:
-            return
-        self._stream_text = ""
-        self._stream_bubble = self._add_bubble("…", "bubbleAssistant", align="left", who="Qoder CLI")
-        # 给气泡加一个小标题容器里的 who 已由 _add_bubble 创建
-
-    def append_delta(self, text):
-        if self._stream_bubble is None:
-            self.start_assistant()
-            self._stream_text = ""
-        self._stream_text += text
-        html_text = md_to_html(self._stream_text)
-        self._stream_bubble.setMinimumWidth(self._bubble_width(html_text))
-        self._stream_bubble.setText(html_text)
-        self._scroll_bottom()
-
-    def add_assistant_text(self, text):
-        self.end_assistant()
-        b = self._add_bubble(md_to_html(text), "bubbleAssistant", align="left", who="Qoder CLI")
-        self._stream_bubble = None
-        return b
-
-    def end_assistant(self):
-        if self._stream_bubble is not None:
-            if self._stream_text:
-                self._stream_bubble.setText(md_to_html(self._stream_text))
-            elif self._stream_bubble.text() == "…":
-                self._stream_bubble.setText("")
-        self._stream_bubble = None
-        self._stream_text = ""
-
-    def clear_all(self):
-        self.end_assistant()
-        while self.vbox.count() > 1:
-            item = self.vbox.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-
-
-class SettingsDialog(QDialog):
-    def __init__(self, cfg, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Qoder CLI 桌面版 · 设置")
-        self.setObjectName("settingsRoot")
-        self.setStyleSheet(STYLE + EXTRA_STYLE)
-        self.setMinimumWidth(540)
-        self.cfg = dict(cfg)
-        form = QFormLayout(self)
-        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(8)
-        self.ed_command = QLineEdit(cfg.get("cli_command", ""))
-        self.ed_command.setPlaceholderText("留空自动检测（qoderclicn / qodercn / qoder）")
-        self.ed_cwd = QLineEdit(cfg.get("cli_cwd", ""))
-        self.ed_cwd.setPlaceholderText("留空使用用户主目录")
-        self.ed_model = QLineEdit(cfg.get("cli_model", ""))
-        self.ed_model.setPlaceholderText("留空使用 CLI 默认模型")
-        self.cb_perm = QComboBox()
-        self.cb_perm.addItem("默认权限（遇到需授权操作会停下）", "default")
-        self.cb_perm.addItem("自动接受文件编辑（accept_edits）", "accept_edits")
-        self.cb_perm.addItem("跳过所有权限检查（无人值守推荐）", "bypass")
-        pidx = self.cb_perm.findData(cfg.get("cli_permission_mode", "default"))
-        self.cb_perm.setCurrentIndex(max(0, pidx))
-        self.sp_turns = QSpinBox()
-        self.sp_turns.setRange(0, 200)
-        self.sp_turns.setSpecialValueText("不限")
-        self.sp_turns.setSuffix(" 轮")
-        try:
-            self.sp_turns.setValue(int(cfg.get("cli_max_turns", 0) or 0))
-        except (TypeError, ValueError):
-            self.sp_turns.setValue(0)
-        self.sp_timeout = QSpinBox()
-        self.sp_timeout.setRange(30, 3600)
-        self.sp_timeout.setSuffix(" 秒")
-        self.sp_timeout.setValue(int(cfg.get("reply_timeout_sec", 900)))
-        self.ed_allowed = QLineEdit(cfg.get("cli_allowed_tools", ""))
-        self.ed_allowed.setPlaceholderText("如 Read,Write,Bash（留空不限制）")
-        self.ed_disallowed = QLineEdit(cfg.get("cli_disallowed_tools", ""))
-        self.ed_disallowed.setPlaceholderText("如 Bash（留空不禁止）")
-        self.ed_extra = QLineEdit(cfg.get("cli_extra_args", ""))
-        self.ed_extra.setPlaceholderText("其他 CLI 参数，如 --reasoning-effort high")
-        self.chk_autostart = QCheckBox("开机自动启动（启动后缩在托盘里待命）")
-        self.chk_autostart.setChecked(is_autostart())
-        self.btn_test = QPushButton("检测 CLI")
-        self.btn_test.setObjectName("ghost")
-        self.btn_test.setFixedHeight(28)
-        self.btn_test.clicked.connect(self._test_cli)
-        self.lbl_test = QLabel("")
-        self.lbl_test.setObjectName("hint")
-        self.lbl_test.setWordWrap(True)
-        row_test = QHBoxLayout()
-        row_test.addWidget(self.btn_test)
-        row_test.addWidget(self.lbl_test, 1)
-        form.addRow("CLI 路径：", self.ed_command)
-        form.addRow("工作目录：", self.ed_cwd)
-        form.addRow("模型：", self.ed_model)
-        form.addRow("权限模式：", self.cb_perm)
-        form.addRow("最大轮数：", self.sp_turns)
-        form.addRow("回复超时：", self.sp_timeout)
-        form.addRow("允许工具：", self.ed_allowed)
-        form.addRow("禁止工具：", self.ed_disallowed)
-        form.addRow("额外参数：", self.ed_extra)
-        form.addRow("", self.chk_autostart)
-        form.addRow("", row_test)
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        btn_cancel = QPushButton("取消")
-        btn_cancel.setObjectName("ghost")
-        btn_cancel.clicked.connect(self.reject)
-        btn_ok = QPushButton("保存设置")
-        btn_ok.clicked.connect(self._ok)
-        btns.addWidget(btn_cancel)
-        btns.addWidget(btn_ok)
-        form.addRow("", btns)
-
-    def _test_cli(self):
-        cfg = {"cli_command": self.ed_command.text().strip(), "cli_cwd": self.ed_cwd.text().strip()}
-        exe = find_cli(cfg)
-        if not exe:
-            self.lbl_test.setText("没找到 Qoder CLI，请先安装 qoderclicn 或填写路径")
-            return
-        ok, msg = cli_version(cfg)
-        self.lbl_test.setText(f"CLI 可用：{os.path.basename(exe)} {msg}" if ok else f"检测失败：{msg}")
-
-    def _ok(self):
-        cfg = dict(self.cfg)
-        cfg.update(
-            {
-                "cli_command": self.ed_command.text().strip(),
-                "cli_cwd": self.ed_cwd.text().strip(),
-                "cli_model": self.ed_model.text().strip(),
-                "cli_permission_mode": self.cb_perm.currentData(),
-                "cli_max_turns": self.sp_turns.value(),
-                "reply_timeout_sec": self.sp_timeout.value(),
-                "cli_allowed_tools": self.ed_allowed.text().strip(),
-                "cli_disallowed_tools": self.ed_disallowed.text().strip(),
-                "cli_extra_args": self.ed_extra.text().strip(),
-                "autostart": self.chk_autostart.isChecked(),
-            }
-        )
-        self.cfg = cfg
-        self.accept()
-
-
-class VoiceListener(QThread):
-    recognized = Signal(str)
-    state = Signal(str)
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-        self._stop = False
-
-    def stop(self):
-        self._stop = True
-
-    def run(self):
-        try:
-            import numpy as np
-            import sherpa_onnx as so
-            import sounddevice as sd
-            import voice_io as vio
-        except Exception as e:
-            self.state.emit(f"语音组件加载失败：{e}")
-            return
-        try:
-            models_dir = app_env.res_path(self.cfg.get("models_dir", "models"))
-            kws = vio.make_kws(models_dir, app_env.res_path(self.cfg.get("keywords_file", "keywords.txt")))
-            vad_cfg = vio.make_vad_config(models_dir)
-            asr = vio.make_asr(models_dir)
-        except Exception as e:
-            self.state.emit(f"语音模型加载失败：{e}")
-            return
-        if self._stop:
-            return
-        try:
-            with sd.InputStream(
-                device=self.cfg.get("input_device"),
-                samplerate=vio.SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=1600,
-            ) as st:
-                kws_stream = kws.create_stream()
-                self.state.emit("等待唤醒词「小花小花」")
-                while not self._stop:
-                    data, _ = st.read(1600)
-                    chunk = data.reshape(-1).astype(np.float32)
-                    pk = float(np.abs(chunk).max())
-                    g = min(max(0.5 / max(pk, 1e-4), 1.0), 8.0)
-                    kws_stream.accept_waveform(vio.SAMPLE_RATE, chunk * g)
-                    while kws.is_ready(kws_stream):
-                        kws.decode_stream(kws_stream)
-                    res = kws.get_result(kws_stream)
-                    if not (res and res.strip()):
-                        continue
-                    kws.reset_stream(kws_stream)
-                    self.state.emit("听到唤醒词，请说指令…")
-                    text = self._capture(st, so, np, vio, vad_cfg, asr)
-                    if self._stop:
-                        break
-                    if text:
-                        self.recognized.emit(text)
-                        self.state.emit("等待唤醒词「小花小花」")
-                    else:
-                        self.state.emit("没听清，再喊我一次吧")
-        except Exception as e:
-            if not self._stop:
-                self.state.emit(f"麦克风异常：{e}")
-
-    def _capture(self, st, so, np, vio, vad_cfg, asr):
-        vad = so.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=20)
-        vad.reset()
-        buf = np.zeros(0, dtype=np.float32)
-        segs = []
-        started = False
-        t0 = time.time()
-        last_speech = t0
-        while not self._stop:
-            data, _ = st.read(1600)
-            chunk = data.reshape(-1).astype(np.float32)
-            pk = float(np.abs(chunk).max())
-            g = min(max(0.5 / max(pk, 1e-4), 1.0), 16.0)
-            chunk = chunk * g
-            buf = np.concatenate([buf, chunk])
-            buf = vio.vad_feed(vad, buf)
-            if vad.is_speech_detected():
-                started = True
-                last_speech = time.time()
-            new = vio.vad_drain_segments(vad)
-            if new:
-                segs.extend(new)
-            now = time.time()
-            if segs and not vad.is_speech_detected():
-                break
-            if not started and now - t0 > 7:
-                return ""
-            if started and now - last_speech > 4:
-                vad.flush()
-                segs.extend(vio.vad_drain_segments(vad))
-                break
-            if now - t0 > 20:
-                vad.flush()
-                segs.extend(vio.vad_drain_segments(vad))
-                break
-        if not segs:
-            return ""
-        audio = np.concatenate(segs)
-        if len(audio) < int(0.25 * vio.SAMPLE_RATE):
-            return ""
-        try:
-            return vio.transcribe(asr, audio)
-        except Exception:
-            return ""
-
-
-class MainWindow(QWidget):
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-        self.session_id = None
-        self.worker = None
-        self.busy = False
-        self.tray = None
-        self._allow_close = False
-        self._tray_hint_shown = False
-        self._cli_ver = ""
-        self.voice_thread = None
-        self.voice_active = False
-        self.setWindowTitle("Qoder CLI 桌面版")
+        self.setWindowTitle("小花语音助手 CLI 版 · 设置")
         self.setObjectName("root")
-        self.setStyleSheet(STYLE + EXTRA_STYLE)
-        self.resize(880, 700)
-        self.setMinimumSize(640, 480)
+        self.setStyleSheet(STYLE)
+        self.setFixedWidth(600)
+        self.tray = None
         self._build()
-        self._probe_cli()
-        self._refresh_header()
-        self.set_voice_active(bool(self.cfg.get("voice_active", True)), persist=False)
+        self._load()
+        scr = QApplication.primaryScreen()
+        avail_h = scr.availableGeometry().height() if scr is not None else 900
+        self.resize(600, min(860, max(520, avail_h - 120)))
 
     def _build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        inner.setObjectName("root")
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
 
-        head = QHBoxLayout()
-        left = QVBoxLayout()
-        left.setSpacing(2)
-        lbl_title = QLabel("Qoder CLI 桌面版")
+        root = QVBoxLayout(inner)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(6)
+
+        head = QVBoxLayout()
+        lbl_title = QLabel("小花语音助手 CLI 版")
         lbl_title.setObjectName("big")
-        self.lbl_sub = QLabel("")
-        self.lbl_sub.setObjectName("hint")
-        self.lbl_sub.setWordWrap(True)
-        left.addWidget(lbl_title)
-        left.addWidget(self.lbl_sub)
-        head.addLayout(left, 1)
-        self.btn_new = QPushButton("新建会话")
-        self.btn_new.setObjectName("ghost")
-        self.btn_new.clicked.connect(self.new_session)
-        self.btn_history = QPushButton("历史会话")
-        self.btn_history.setObjectName("ghost")
-        self.btn_history.clicked.connect(self.history)
-        self.btn_settings = QPushButton("设置")
-        self.btn_settings.setObjectName("ghost")
-        self.btn_settings.clicked.connect(self.open_settings)
-        head.addWidget(self.btn_new)
-        head.addWidget(self.btn_history)
-        head.addWidget(self.btn_settings)
+        lbl_sub = QLabel("和桌面端版一样：左键点托盘小猫头像唤醒小花，右键菜单可激活/暂停收音、设置、退出喵～")
+        lbl_sub.setObjectName("hint")
+        lbl_sub.setWordWrap(True)
+        head.addWidget(lbl_title)
+        head.addWidget(lbl_sub)
         root.addLayout(head)
 
-        self.chat = ChatView()
-        root.addWidget(self.chat, 1)
+        # ---- 常规 ----
+        g1 = QGroupBox("常规")
+        v1 = QVBoxLayout(g1)
+        self.chk_autostart = QCheckBox("开机自动启动（启动后缩在托盘里待命）")
+        lbl_wake_hint = QLabel("唤醒词固定为「小花小花」；听到「来啦来啦～」直接说指令。当前固定使用 Qoder CLI 后端，不需要打开 Qoder 桌面端。")
+        lbl_wake_hint.setObjectName("hint")
+        lbl_wake_hint.setWordWrap(True)
+        v1.addWidget(self.chk_autostart)
+        v1.addWidget(lbl_wake_hint)
+        root.addWidget(g1)
 
-        prog = QHBoxLayout()
-        self.lbl_voice = QLabel("")
-        self.lbl_voice.setObjectName("voiceTag")
-        prog.addWidget(self.lbl_voice)
-        self.lbl_status = QLabel("就绪")
-        self.lbl_status.setObjectName("statusLine")
-        prog.addWidget(self.lbl_status, 1)
-        self.btn_stop = QPushButton("停止")
-        self.btn_stop.setObjectName("stop")
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.clicked.connect(self.stop)
-        prog.addWidget(self.btn_stop)
-        root.addLayout(prog)
+        # ---- Qoder CLI ----
+        gcli = QGroupBox("Qoder CLI（命令行交互）")
+        fcli = QFormLayout(gcli)
+        fcli.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        fcli.setHorizontalSpacing(10)
+        fcli.setVerticalSpacing(5)
+        self.ed_cli_command = QLineEdit()
+        self.ed_cli_command.setPlaceholderText("留空自动检测（qoderclicn / qodercn / qoder）")
+        self.ed_cli_cwd = QLineEdit()
+        self.ed_cli_cwd.setPlaceholderText("留空使用用户主目录")
+        self.ed_cli_model = QLineEdit()
+        self.ed_cli_model.setPlaceholderText("留空使用 CLI 默认模型")
+        self.cb_cli_perm = QComboBox()
+        self.cb_cli_perm.addItem("默认权限（遇到需授权操作会停下）", "default")
+        self.cb_cli_perm.addItem("自动接受文件编辑（accept_edits）", "accept_edits")
+        self.cb_cli_perm.addItem("跳过所有权限检查（无人值守推荐）", "bypass")
+        self.sp_cli_turns = QSpinBox()
+        self.sp_cli_turns.setRange(0, 200)
+        self.sp_cli_turns.setSpecialValueText("不限")
+        self.sp_cli_turns.setSuffix(" 轮")
+        self.ed_cli_allowed = QLineEdit()
+        self.ed_cli_allowed.setPlaceholderText("如 Read,Write,Bash（留空不限制）")
+        self.ed_cli_disallowed = QLineEdit()
+        self.ed_cli_disallowed.setPlaceholderText("如 Bash（留空不禁止）")
+        self.ed_cli_extra = QLineEdit()
+        self.ed_cli_extra.setPlaceholderText("其他 CLI 参数，如 --reasoning-effort high")
+        self.btn_test_cli = QPushButton("检测 CLI")
+        self.btn_test_cli.setObjectName("ghost")
+        self.btn_test_cli.setFixedHeight(28)
+        self.btn_test_cli.clicked.connect(self._test_cli)
+        row_cli_test = QHBoxLayout()
+        row_cli_test.addWidget(self.btn_test_cli)
+        row_cli_test.addStretch(1)
+        lbl_cli_hint = QLabel("首次使用请先在终端运行 qoderclicn login 登录；命令行模式会直接复用本机 CLI 配置。")
+        lbl_cli_hint.setObjectName("hint")
+        lbl_cli_hint.setWordWrap(True)
+        fcli.addRow("CLI 路径：", self.ed_cli_command)
+        fcli.addRow("工作目录：", self.ed_cli_cwd)
+        fcli.addRow("模型：", self.ed_cli_model)
+        fcli.addRow("权限模式：", self.cb_cli_perm)
+        fcli.addRow("最大轮数：", self.sp_cli_turns)
+        fcli.addRow("允许工具：", self.ed_cli_allowed)
+        fcli.addRow("禁止工具：", self.ed_cli_disallowed)
+        fcli.addRow("额外参数：", self.ed_cli_extra)
+        fcli.addRow("", row_cli_test)
+        fcli.addRow("", lbl_cli_hint)
+        root.addWidget(gcli)
 
-        inp = QHBoxLayout()
-        inp.setSpacing(8)
-        self.ed_input = QPlainTextEdit()
-        self.ed_input.setObjectName("input")
-        self.ed_input.setPlaceholderText("输入要对 Qoder CLI 说的话，Enter 发送，Shift+Enter 换行…")
-        self.ed_input.setFixedHeight(74)
-        self.ed_input.installEventFilter(self)
-        inp.addWidget(self.ed_input, 1)
-        self.btn_send = QPushButton("发送")
-        self.btn_send.setObjectName("send")
-        self.btn_send.setFixedHeight(74)
-        self.btn_send.clicked.connect(self.send)
-        inp.addWidget(self.btn_send)
-        root.addLayout(inp)
+        # ---- 唤醒与对话 ----
+        g2 = QGroupBox("唤醒与对话")
+        f2 = QFormLayout(g2)
+        f2.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        f2.setHorizontalSpacing(10)
+        f2.setVerticalSpacing(5)
+        self.ed_wake_reply = QLineEdit()
+        self.ed_wake_reply.setPlaceholderText("来啦来啦～人家来啦呀～")
+        self.sp_timeout = QSpinBox()
+        self.sp_timeout.setRange(3, 30)
+        self.sp_timeout.setSuffix(" 秒")
+        self.sp_retries = QSpinBox()
+        self.sp_retries.setRange(0, 5)
+        self.sp_retries.setSuffix(" 次")
+        self.chk_new_task = QCheckBox("每次唤醒新开一个 Qoder CLI 会话（连续对话留在同一个会话里）")
+        f2.addRow("唤醒应答语：", self.ed_wake_reply)
+        f2.addRow("连续对话等待：", self.sp_timeout)
+        f2.addRow("没听清自动重试：", self.sp_retries)
+        f2.addRow("", self.chk_new_task)
+        root.addWidget(g2)
 
-        self.chat.add_system("已在托盘待命喵～输入内容就能和本机 Qoder CLI 对话。Enter 发送，Shift+Enter 换行。")
+        # ---- 提示语 ----
+        g3 = QGroupBox("提示语")
+        f3 = QFormLayout(g3)
+        f3.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        f3.setHorizontalSpacing(10)
+        f3.setVerticalSpacing(5)
+        self.ed_no_speech = QLineEdit()
+        self.ed_conv_end = QLineEdit()
+        self.ed_bye = QLineEdit()
+        f3.addRow("没听清时：", self.ed_no_speech)
+        f3.addRow("回到待命时：", self.ed_conv_end)
+        f3.addRow("说再见时：", self.ed_bye)
+        root.addWidget(g3)
 
-    def eventFilter(self, obj, event):
-        if obj is self.ed_input and event.type() == event.Type.KeyPress:
-            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not (event.modifiers() & Qt.ShiftModifier):
-                self.send()
-                return True
-        return super().eventFilter(obj, event)
+        # ---- 音色与朗读 ----
+        g4 = QGroupBox("音色与朗读")
+        f4 = QFormLayout(g4)
+        f4.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        f4.setHorizontalSpacing(10)
+        f4.setVerticalSpacing(5)
+        self.cb_engine = QComboBox()
+        self.cb_engine.addItem("微软神经网络语音（更自然，需联网）", "edge")
+        self.cb_engine.addItem("系统离线语音（备用）", "sapi")
+        self.cb_voice = QComboBox()
+        for label, code in VOICES:
+            self.cb_voice.addItem(label, code)
+        self.sp_rate = QSpinBox()
+        self.sp_rate.setRange(-50, 100)
+        self.sp_rate.setSuffix("%")
+        self.sp_pitch = QSpinBox()
+        self.sp_pitch.setRange(-50, 50)
+        self.sp_pitch.setSuffix("Hz")
+        self.sp_maxchars = QSpinBox()
+        self.sp_maxchars.setRange(200, 6000)
+        self.sp_maxchars.setSingleStep(100)
+        self.sp_maxchars.setSuffix(" 字")
+        self.btn_test = QPushButton("试听当前音色")
+        self.btn_test.setObjectName("ghost")
+        self.btn_test.setFixedHeight(28)
+        self.btn_test.clicked.connect(self._test_voice)
+        row_test = QHBoxLayout()
+        row_test.addWidget(self.btn_test)
+        row_test.addStretch(1)
+        lbl_rate_hint = QLabel("语速/音调越大越活泼，负值会更软萌")
+        lbl_rate_hint.setObjectName("hint")
+        f4.addRow("朗读引擎：", self.cb_engine)
+        f4.addRow("音色：", self.cb_voice)
+        f4.addRow("语速：", self.sp_rate)
+        f4.addRow("音调：", self.sp_pitch)
+        f4.addRow("最大朗读字数：", self.sp_maxchars)
+        f4.addRow("", row_test)
+        f4.addRow("", lbl_rate_hint)
+        root.addWidget(g4)
 
-    def _probe_cli(self):
+        # ---- 底部按钮 ----
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.btn_wake = QPushButton("立即唤醒小花")
+        self.btn_wake.setObjectName("ghost")
+        self.btn_wake.clicked.connect(self._wake_now)
+        self.btn_log = QPushButton("打开日志")
+        self.btn_log.setObjectName("ghost")
+        self.btn_log.clicked.connect(self._open_log)
+        self.btn_quit = QPushButton("退出小花")
+        self.btn_quit.setObjectName("ghost")
+        self.btn_quit.clicked.connect(self._quit)
+        self.btn_save = QPushButton("保存设置")
+        self.btn_save.clicked.connect(self._save)
+        row.addWidget(self.btn_wake)
+        row.addWidget(self.btn_log)
+        row.addWidget(self.btn_quit)
+        row.addStretch(1)
+        row.addWidget(self.btn_save)
+
+        footer = QWidget()
+        fl = QVBoxLayout(footer)
+        fl.setContentsMargins(16, 8, 16, 12)
+        fl.setSpacing(6)
+        fl.addLayout(row)
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("status")
+        fl.addWidget(self.lbl_status)
+        outer.addWidget(footer)
+
+    def _load(self):
+        cfg = load_cfg()
+        self.chk_autostart.setChecked(is_autostart())
+        self.ed_wake_reply.setText(cfg.get("wake_reply", "来啦来啦～人家来啦呀～"))
+        self.sp_timeout.setValue(int(cfg.get("conv_timeout_sec", 8)))
+        self.sp_retries.setValue(int(cfg.get("max_capture_retries", 2)))
+        self.chk_new_task.setChecked(bool(cfg.get("new_task_per_wake", True)))
+        self.ed_no_speech.setText(cfg.get("no_speech_prompt", "没听清，再喊我一次吧"))
+        self.ed_conv_end.setText(cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦"))
+        self.ed_bye.setText(cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"))
+        idx = self.cb_engine.findData(cfg.get("tts_engine", "edge"))
+        self.cb_engine.setCurrentIndex(max(0, idx))
+        vidx = self.cb_voice.findData(cfg.get("tts_voice", "zh-CN-XiaoyiNeural"))
+        self.cb_voice.setCurrentIndex(max(0, vidx))
+        self.sp_rate.setValue(_parse_rate(cfg.get("tts_rate", "+8%")))
+        self.sp_pitch.setValue(_parse_pitch(cfg.get("tts_pitch", "+15Hz")))
+        self.sp_maxchars.setValue(int(cfg.get("max_speak_chars", 1500)))
+        self.ed_cli_command.setText(cfg.get("cli_command", ""))
+        self.ed_cli_cwd.setText(cfg.get("cli_cwd", ""))
+        self.ed_cli_model.setText(cfg.get("cli_model", ""))
+        pidx = self.cb_cli_perm.findData(cfg.get("cli_permission_mode", "default"))
+        self.cb_cli_perm.setCurrentIndex(max(0, pidx))
         try:
-            ok, msg = cli_version(self.cfg)
-            self._cli_ver = msg if ok else ""
-        except Exception:
-            self._cli_ver = ""
+            self.sp_cli_turns.setValue(int(cfg.get("cli_max_turns", 0) or 0))
+        except (TypeError, ValueError):
+            self.sp_cli_turns.setValue(0)
+        self.ed_cli_allowed.setText(cfg.get("cli_allowed_tools", ""))
+        self.ed_cli_disallowed.setText(cfg.get("cli_disallowed_tools", ""))
+        self.ed_cli_extra.setText(cfg.get("cli_extra_args", ""))
 
-    def _refresh_header(self):
-        exe = find_cli(self.cfg)
-        cli_txt = os.path.basename(exe) if exe else "未找到"
-        if exe and self._cli_ver:
-            cli_txt += " " + self._cli_ver
-        sid = (self.session_id[:8] + "…") if self.session_id else "新会话"
-        cwd = (self.cfg.get("cli_cwd") or "").strip() or os.path.expanduser("~")
-        self.lbl_sub.setText(f"CLI：{cli_txt}　·　会话：{sid}　·　目录：{cwd}")
+    def _flash(self, msg):
+        self.lbl_status.setText(msg)
+        QTimer.singleShot(4000, lambda: self.lbl_status.setText("") if self.lbl_status.text() == msg else None)
 
-    def _set_busy(self, busy):
-        self.busy = busy
-        self.btn_send.setEnabled(not busy)
-        self.btn_stop.setEnabled(busy)
-        self.btn_new.setEnabled(not busy)
-        self.btn_history.setEnabled(not busy)
+    def _apply_to_tts(self, a, cfg):
+        t = a.tts
+        t.engine = cfg["tts_engine"]
+        t.voice = cfg["tts_voice"]
+        t.rate = cfg["tts_rate"]
+        t.pitch = cfg["tts_pitch"]
 
     def toggle_voice(self):
-        self.set_voice_active(not self.voice_active)
+        ACTIVE["active"] = not ACTIVE["active"]
+        a = ASSIST.get("a")
+        if a is not None:
+            a.set_paused(not ACTIVE["active"])
+        cfg = load_cfg()
+        cfg["voice_active"] = ACTIVE["active"]
+        save_cfg(cfg)
+        if self.tray is not None:
+            self.tray.refresh()
+        self._flash("收音已激活，说「小花小花」叫醒我喵～" if ACTIVE["active"] else "收音已暂停喵")
 
-    def set_voice_active(self, active, persist=True):
-        self.voice_active = bool(active)
-        if self.voice_active:
-            if self.voice_thread is None or not self.voice_thread.isRunning():
-                self.voice_thread = VoiceListener(self.cfg)
-                self.voice_thread.recognized.connect(self._on_voice_text)
-                self.voice_thread.state.connect(self._on_voice_state)
-                self.voice_thread.start()
-        else:
-            if self.voice_thread is not None:
-                self.voice_thread.stop()
-                self.voice_thread.wait(3000)
-                self.voice_thread = None
-        if persist:
-            self.cfg["voice_active"] = self.voice_active
-            save_cfg(self.cfg)
-        self._update_voice_ui()
+    def _save(self):
+        try:
+            cfg = load_cfg()
+            cfg.update(
+                {
+                    "autostart": self.chk_autostart.isChecked(),
+                    "wake_reply": self.ed_wake_reply.text().strip() or "来啦来啦～",
+                    "conv_timeout_sec": self.sp_timeout.value(),
+                    "max_capture_retries": self.sp_retries.value(),
+                    "new_task_per_wake": self.chk_new_task.isChecked(),
+                    "no_speech_prompt": self.ed_no_speech.text().strip() or "没听清，再喊我一次吧",
+                    "conv_end_prompt": self.ed_conv_end.text().strip() or "我先待命啦，需要我就喊小花小花哦",
+                    "bye_prompt": self.ed_bye.text().strip() or "拜拜，需要我就喊小花小花哦",
+                    "tts_engine": self.cb_engine.currentData(),
+                    "tts_voice": self.cb_voice.currentData(),
+                    "tts_rate": f"{self.sp_rate.value():+d}%",
+                    "tts_pitch": f"{self.sp_pitch.value():+d}Hz",
+                    "max_speak_chars": self.sp_maxchars.value(),
+                    "cli_command": self.ed_cli_command.text().strip(),
+                    "cli_cwd": self.ed_cli_cwd.text().strip(),
+                    "cli_model": self.ed_cli_model.text().strip(),
+                    "cli_permission_mode": self.cb_cli_perm.currentData(),
+                    "cli_max_turns": self.sp_cli_turns.value(),
+                    "cli_allowed_tools": self.ed_cli_allowed.text().strip(),
+                    "cli_disallowed_tools": self.ed_cli_disallowed.text().strip(),
+                    "cli_extra_args": self.ed_cli_extra.text().strip(),
+                    "voice_active": ACTIVE["active"],
+                }
+            )
+            save_cfg(cfg)
+            set_autostart(cfg["autostart"])
+            a = ASSIST.get("a")
+            if a is not None:
+                a.cfg.update(cfg)
+                self._apply_to_tts(a, cfg)
+            self._flash("已保存喵～设置马上生效")
+        except Exception as e:
+            self._flash(f"保存失败：{e}")
 
-    def _update_voice_ui(self):
-        if self.voice_active:
-            self.lbl_voice.setText("🎤 收音已激活")
-        else:
-            self.lbl_voice.setText("🔇 收音已暂停")
-        if self.tray is not None and hasattr(self.tray, "refresh_voice"):
-            self.tray.refresh_voice()
+    def _test_cli(self):
+        from qoder_cli import cli_version, find_cli
 
-    def _on_voice_state(self, msg):
-        if self.voice_active and not self.busy:
-            self.lbl_status.setText(f"语音：{msg}")
-
-    def _on_voice_text(self, text):
-        if self.busy:
-            self.ed_input.setPlainText(text)
-            self.lbl_status.setText("收到语音，当前还在回复，已填入输入框")
-            return
-        self.ed_input.setPlainText(text)
-        self.send()
-
-    def send(self):
-        if self.busy:
-            return
-        text = self.ed_input.toPlainText().strip()
-        if not text:
-            return
-        exe = find_cli(self.cfg)
+        cfg = load_cfg()
+        cfg.update(
+            {
+                "cli_command": self.ed_cli_command.text().strip(),
+                "cli_cwd": self.ed_cli_cwd.text().strip(),
+            }
+        )
+        exe = find_cli(cfg)
         if not exe:
-            self.chat.add_error("未找到 Qoder CLI，请先安装 qoderclicn，或在设置里填写 CLI 路径。")
+            self._flash("没找到 Qoder CLI，请先安装 qoderclicn 或填写路径")
             return
-        cwd = (self.cfg.get("cli_cwd") or "").strip()
-        cwd = os.path.expanduser(cwd) if cwd else os.path.expanduser("~")
-        if not os.path.isdir(cwd):
-            cwd = os.path.expanduser("~")
-        args = build_args(self.cfg, exe, text, self.session_id, partial=True)
-        self.chat.add_user(text)
-        self.ed_input.clear()
-        self.lbl_status.setText("正在思考…")
-        self._set_busy(True)
-        self.worker = RunWorker(args, cwd, self.cfg.get("reply_timeout_sec", 900))
-        self.worker.signal.connect(self._on_event)
-        self.worker.finished.connect(self._on_worker_finished)
-        self.worker.start()
+        ok, msg = cli_version(cfg)
+        if ok:
+            self._flash(f"CLI 可用：{os.path.basename(exe)} {msg}")
+        else:
+            self._flash(f"CLI 检测失败：{msg}")
 
-    def _on_event(self, ev):
-        kind = ev.get("kind")
-        if kind == "init":
-            sid = ev.get("session_id")
-            if sid:
-                self.session_id = sid
-                self._refresh_header()
-        elif kind == "status":
-            self.lbl_status.setText(ev.get("text") or "处理中…")
-        elif kind == "delta":
-            self.chat.append_delta(ev.get("text") or "")
-            self.lbl_status.setText("正在回复…")
-        elif kind == "text_done":
-            self.chat.end_assistant()
-        elif kind == "tool_start":
-            self.lbl_status.setText(f"调用工具：{ev.get('name') or '工具'}…")
-        elif kind == "tool":
-            self.chat.add_tool(ev.get("name") or "", ev.get("summary") or "")
-            self.lbl_status.setText("正在继续…")
-        elif kind == "assistant_text":
-            self.chat.add_assistant_text(ev.get("text") or "")
-            self.lbl_status.setText("正在回复…")
-        elif kind == "error":
-            self.chat.add_error(ev.get("message") or "出错了")
-        elif kind == "result":
-            sid = ev.get("session_id")
-            if sid:
-                self.session_id = sid
-                self._refresh_header()
-        elif kind == "done":
-            self.chat.end_assistant()
-            self._set_busy(False)
-            if ev.get("cancelled"):
-                self.chat.add_system("已停止生成。")
-                self.lbl_status.setText("已停止")
+    def _test_voice(self):
+        a = ASSIST.get("a")
+        if a is None:
+            self._flash("小花还在加载模型，稍等一下喵")
+            return
+        try:
+            cfg = load_cfg()
+            cfg.update(
+                {
+                    "tts_engine": self.cb_engine.currentData(),
+                    "tts_voice": self.cb_voice.currentData(),
+                    "tts_rate": f"{self.sp_rate.value():+d}%",
+                    "tts_pitch": f"{self.sp_pitch.value():+d}Hz",
+                }
+            )
+            self._apply_to_tts(a, cfg)
+            a.cfg.update(cfg)
+            a.tts.say("来啦来啦～我是小花呀，有什么可以帮你喵？")
+            self._flash("正在试听～")
+        except Exception as e:
+            self._flash(f"试听失败：{e}")
+
+    def _wake_now(self):
+        if not ACTIVE["active"]:
+            self._flash("收音已暂停，先右键托盘点「激活」喵")
+            return
+        a = ASSIST.get("a")
+        if a is None:
+            self._flash("小花还在加载模型，稍等一下喵")
+            return
+        a.request_wake()
+        self._flash("小花马上来啦～")
+
+    def _open_log(self):
+        lp = log_path()
+        if os.path.exists(lp):
+            if IS_WINDOWS:
+                os.startfile(lp)
             else:
-                self.lbl_status.setText("就绪")
-            self._refresh_header()
+                subprocess.Popen(["xdg-open", lp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            self._flash("还没有日志文件喵")
 
-    def _on_worker_finished(self):
-        self.worker = None
-
-    def stop(self):
-        if self.worker is not None:
-            self.worker.cancel()
-            self.lbl_status.setText("正在停止…")
-
-    def new_session(self):
-        if self.busy:
-            self.lbl_status.setText("正在运行，先点「停止」再新建会话喵")
-            return
-        self.session_id = None
-        self.chat.clear_all()
-        self.chat.add_system("已新建会话，开始和 Qoder CLI 对话吧喵～")
-        self._refresh_header()
-        self.lbl_status.setText("新会话")
-
-    def history(self):
-        if self.busy:
-            self.lbl_status.setText("正在运行，先点「停止」再看历史会话喵")
-            return
-        sessions = list_sessions(self.cfg)
-        if not sessions:
-            QMessageBox.information(self, "历史会话", "当前目录没有找到历史会话喵")
-            return
-        items = [f"{s['title']}（{s['when']}）" for s in sessions]
-        item, ok = QInputDialog.getItem(self, "历史会话", "选择要恢复的会话：", items, 0, False)
-        if not ok or not item:
-            return
-        idx = items.index(item)
-        s = sessions[idx]
-        self.session_id = s["session_id"]
-        self.chat.clear_all()
-        self.chat.add_system(f"已恢复会话：{s['title']}，直接输入继续对话喵～")
-        self._refresh_header()
-        self.lbl_status.setText("已恢复会话")
-
-    def open_settings(self):
-        dlg = SettingsDialog(self.cfg, self)
-        if dlg.exec() == QDialog.Accepted:
-            self.cfg = dlg.cfg
-            save_cfg(self.cfg)
+    def quit_now(self):
+        a = ASSIST.get("a")
+        if a is not None:
             try:
-                set_autostart(bool(self.cfg.get("autostart")))
+                a.request_stop()
             except Exception:
                 pass
-            self._probe_cli()
-            self._refresh_header()
-            self.lbl_status.setText("设置已保存喵～")
+        if self.tray is not None:
+            self.tray.hide()
+        os._exit(0)
 
-    def show_and_raise(self):
-        self.showNormal()
+    def _quit(self):
+        ret = QMessageBox.question(
+            self, "退出小花", "确定要退出小花语音助手 CLI 版吗？退出后需要重新启动才会在托盘待命喵。"
+        )
+        if ret == QMessageBox.Yes:
+            self.quit_now()
+
+    def open_window(self):
+        self.show()
         self.raise_()
         self.activateWindow()
 
-    def toggle_window(self):
-        if self.isVisible() and not self.isMinimized():
-            self.hide()
-        else:
-            self.show_and_raise()
 
-    def closeEvent(self, event):
-        if self._allow_close or self.tray is None:
-            event.accept()
-            return
-        event.ignore()
-        self.hide()
-        if not self._tray_hint_shown and self.tray is not None:
-            self.tray.showMessage("Qoder CLI 桌面版", "已缩到托盘，点击小猫图标随时打开喵", make_cat_icon(), 3000)
-            self._tray_hint_shown = True
-
-    def quit_app(self):
-        self._allow_close = True
-        if self.worker is not None:
-            try:
-                self.worker.cancel()
-            except Exception:
-                pass
-        if self.voice_thread is not None:
-            try:
-                self.voice_thread.stop()
-                self.voice_thread.wait(2000)
-            except Exception:
-                pass
-            self.voice_thread = None
-        if self.tray is not None:
-            self.tray.hide()
-        QApplication.quit()
-
-
-class CliTray(QSystemTrayIcon):
+class CatTray(QSystemTrayIcon):
     def __init__(self, win):
         super().__init__(make_cat_icon())
         self.win = win
@@ -1048,41 +557,65 @@ class CliTray(QSystemTrayIcon):
         self.act_voice = QAction("暂停", self.menu)
         self.act_voice.triggered.connect(win.toggle_voice)
         self.act_settings = QAction("设置", self.menu)
-        self.act_settings.triggered.connect(win.open_settings)
+        self.act_settings.triggered.connect(win.open_window)
         self.act_quit = QAction("退出", self.menu)
-        self.act_quit.triggered.connect(win.quit_app)
+        self.act_quit.triggered.connect(win.quit_now)
         self.menu.addAction(self.act_voice)
         self.menu.addAction(self.act_settings)
         self.menu.addAction(self.act_quit)
         self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
-        self.refresh_voice()
+        self.refresh()
 
-    def refresh_voice(self):
-        active = self.win.voice_active
+    def refresh(self):
+        active = ACTIVE["active"]
         self.act_voice.setText("暂停" if active else "激活")
         if active:
-            self.setToolTip("Qoder CLI 桌面版\n收音：已激活（说「小花小花」唤醒）\n左键：打开/隐藏窗口\n右键：菜单")
+            self.setToolTip("小花语音助手 CLI 版\n收音：已激活（说「小花小花」唤醒）\n左键：唤醒小花\n右键：菜单")
         else:
-            self.setToolTip("Qoder CLI 桌面版\n收音：已暂停\n左键：打开/隐藏窗口\n右键：菜单")
+            self.setToolTip("小花语音助手 CLI 版\n收音：已暂停\n左键：提示激活\n右键：菜单")
+
+    def _wake(self):
+        if not ACTIVE["active"]:
+            self.showMessage("小花语音助手 CLI 版", "收音已暂停，右键点「激活」再叫小花喵", make_cat_icon(), 3000)
+            return
+        a = ASSIST.get("a")
+        if a is not None:
+            a.request_wake()
+        else:
+            self.win._flash("小花还在加载模型，稍等一下喵")
 
     def _on_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self.win.toggle_window()
+            self._wake()
+
+
+def _run_assistant():
+    try:
+        import xiaohua
+
+        cfg = load_cfg()
+        a = xiaohua.VoiceAssistant(cfg)
+        a.set_paused(not ACTIVE["active"])
+        ASSIST["a"] = a
+        ASSIST["ready"] = True
+        a.run()
+    except Exception:
+        import traceback
+
+        with open(log_path(), "a", encoding="utf-8") as f:
+            f.write(time.strftime("[%H:%M:%S] ") + "托盘启动语音助手失败:\n" + traceback.format_exc() + "\n")
 
 
 def acquire_single_instance():
     global LOCK_FH
-    if sys.platform == "win32":
-        import ctypes
-
+    if IS_WINDOWS:
         k32 = ctypes.windll.kernel32
-        k32.CreateMutexW(None, False, "Local\\CliDesktopTray")
+        k32.CreateMutexW(None, False, "Local\\XiaohuaVoiceAssistantCLITray")
         return k32.GetLastError() != 183
     import fcntl
-    import tempfile
 
-    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "cli-desktop.lock")
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "xiaohua-voice-assistant-cli.lock")
     fh = open(path, "w")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1098,28 +631,31 @@ def acquire_single_instance():
 def main():
     if not acquire_single_instance():
         return
-    if not sys.platform.startswith("win") and os.environ.get("QT_QPA_PLATFORM", "").startswith("dxcb"):
+    if not IS_WINDOWS and os.environ.get("QT_QPA_PLATFORM", "").startswith("dxcb"):
         os.environ["QT_QPA_PLATFORM"] = "xcb"
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     icon = make_cat_icon()
     app.setWindowIcon(icon)
     cfg = load_cfg()
+    ACTIVE["active"] = bool(cfg.get("voice_active", True))
     try:
-        if cfg.get("autostart"):
+        if cfg.get("autostart", True):
             set_autostart(True)
     except Exception:
         pass
-    win = MainWindow(cfg)
+    win = SettingsWindow()
     win.setWindowIcon(icon)
-    tray = CliTray(win)
+    tray = CatTray(win)
     win.tray = tray
-    win._update_voice_ui()
     tray.show()
-    if "--show" in sys.argv:
-        win.show()
-    else:
-        tray.showMessage("Qoder CLI 桌面版", "已在托盘待命喵～点击小猫图标打开窗口", icon, 4000)
+    if "--settings" in sys.argv:
+        win.open_window()
+    QTimer.singleShot(
+        1500,
+        lambda: tray.showMessage("小花语音助手 CLI 版", "小花已经在托盘待命啦～左键唤醒，右键菜单喵", icon, 4000),
+    )
+    threading.Thread(target=_run_assistant, daemon=True).start()
     app.exec()
 
 

@@ -32,12 +32,14 @@ BYE_PHRASES = {"拜拜", "再见", "不聊了", "先这样", "晚安", "拜拜�
 
 
 class VoiceAssistant:
-    def __init__(self):
-        self.cfg = app_env.load_config()
+    def __init__(self, cfg=None):
+        self.cfg = cfg if cfg is not None else app_env.load_config()
+        self._paused = threading.Event()
+        self._paused.set()
+        self._stop_evt = threading.Event()
         self.log_path = app_env.user_path(self.cfg.get("log_file", "xiaohua.log"))
         self.log("加载模型中...")
         m = app_env.res_path(self.cfg["models_dir"])
-        self.kws = vio.make_kws(m, app_env.res_path(self.cfg["keywords_file"]))
         self.vad_cfg = vio.make_vad_config(m)
         self.asr = vio.make_asr(m)
         self.tts = vio.TTS(
@@ -73,8 +75,27 @@ class VoiceAssistant:
         threading.Thread(target=self.qoder_worker, daemon=True).start()
 
     def request_wake(self):
-        """托盘左键触发唤醒。"""
+        """托盘左键/菜单激活：开始收音。"""
         self.wake_requested.set()
+        self._paused.clear()
+
+    def set_paused(self, paused):
+        if paused:
+            self._paused.set()
+            self.wake_requested.clear()
+        else:
+            self._paused.clear()
+            self.wake_requested.set()
+
+    def is_paused(self):
+        return self._paused.is_set()
+
+    def request_stop(self):
+        self._stop_evt.set()
+        self._paused.clear()
+
+    def _aborted(self):
+        return self._paused.is_set() or self._stop_evt.is_set()
 
     def _make_ding(self):
         import tempfile
@@ -231,12 +252,18 @@ class VoiceAssistant:
     def capture_command(self, st, vad, wait_speech_sec=8, retry_cue=False, speak=None, speak_rate=None, speak_pitch=None):
         """Listen for one command (optional speech cue, ding, then listen immediately).
         Returns None on timeout/abort, '' on empty, else recognized text."""
+        if self._aborted():
+            return None
         if speak:
             self.tts.say(speak, rate=speak_rate, pitch=speak_pitch)
             t_s = time.time()
             while not self.tts.speaking and time.time() - t_s < 1.0:
+                if self._aborted():
+                    return None
                 st.read(1600)
             while self.tts.speaking:
+                if self._aborted():
+                    return None
                 st.read(1600)
             time.sleep(0.05)
         self.play_ding(2 if retry_cue else 1)
@@ -250,6 +277,8 @@ class VoiceAssistant:
         while True:
             data, _ = st.read(1600)
             chunk = data.reshape(-1).astype(np.float32)
+            if self._aborted():
+                return None
             if self.tts.speaking:
                 return None
             pk = float(np.abs(chunk).max())
@@ -289,35 +318,34 @@ class VoiceAssistant:
         return vio.transcribe(self.asr, audio)
 
     def converse(self, st, vad):
-        """一次唤醒后的连续对话：没听清自动重听；告别、重试耗尽或静默超时才结束。"""
+        """激活状态下的连续收音：没听清自动重听；说「拜拜」或暂停时结束。"""
         cfg = self.cfg
         first = True
         max_retry = int(cfg.get("max_capture_retries", 2))
         retries = 0
-        while True:
+        while not self._aborted():
             self.conv_ready.clear()
             text = self.capture_command(
                 st,
                 vad,
-                wait_speech_sec=7 if first else cfg.get("conv_timeout_sec", 8),
+                wait_speech_sec=cfg.get("conv_timeout_sec", 8),
                 retry_cue=retries > 0,
-                speak=cfg.get("wake_reply", "来啦来啦～人家来啦呀～") if (first and retries == 0) else None,
-                speak_rate=cfg.get("wake_reply_rate", "-25%"),
-                speak_pitch=cfg.get("wake_reply_pitch", "+38Hz"),
             )
-            if text is None and self.tts.speaking:
+            if self._aborted():
                 return
-            if text is None or not norm_text(text):
+            if text is None:
+                if self.tts.speaking:
+                    continue
+                retries = 0
+                continue
+            if not norm_text(text):
                 if retries < max_retry:
                     retries += 1
                     self.log(f"没听清，自动重试 {retries}/{max_retry}")
                     continue
-                self.tts.say(
-                    cfg.get("no_speech_prompt", "没听清，再喊我一次吧")
-                    if first
-                    else cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦")
-                )
-                return
+                retries = 0
+                self.tts.say(cfg.get("no_speech_prompt", "没听清，再喊我一次吧"))
+                continue
             retries = 0
             self.log("语音识别:", text)
             nt = norm_text(text)
@@ -326,13 +354,18 @@ class VoiceAssistant:
                 os._exit(0)
             if nt in BYE_PHRASES:
                 self.tts.say(cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"), wait=True)
+                self._paused.set()
                 return
             is_first = first and bool(cfg.get("new_task_per_wake", True))
             first = False
             self.pending_q.put((text, is_first))
             while not self.conv_ready.wait(0.05):
+                if self._aborted():
+                    return
                 st.read(1600)
             while self.tts.speaking:
+                if self._aborted():
+                    return
                 st.read(1600)
             time.sleep(0.15)
 
@@ -342,8 +375,12 @@ class VoiceAssistant:
         time.sleep(0.1)
         while self.tts.speaking:
             time.sleep(0.05)
+        self.log("待命中，点击托盘激活后开始收音")
         vad = so.VoiceActivityDetector(self.vad_cfg, buffer_size_in_seconds=20)
-        while True:
+        while not self._stop_evt.is_set():
+            if self._paused.is_set():
+                time.sleep(0.15)
+                continue
             try:
                 with sd.InputStream(
                     device=cfg.get("input_device"),
@@ -352,34 +389,27 @@ class VoiceAssistant:
                     dtype="float32",
                     blocksize=1600,
                 ) as st:
-                    kws_stream = self.kws.create_stream()
-                    self.log("麦克风已打开，等待唤醒词「小花小花」")
-                    while True:
-                        if self.wake_requested.is_set():
-                            self.wake_requested.clear()
-                            self.log("托盘唤醒: 小花")
-                            self.kws.reset_stream(kws_stream)
-                            self.converse(st, vad)
-                            self.kws.reset_stream(kws_stream)
-                            continue
-                        data, _ = st.read(1600)
-                        chunk = data.reshape(-1).astype(np.float32)
-                        if self.tts.speaking:
-                            self.kws.reset_stream(kws_stream)
-                            continue
-                        pk = float(np.abs(chunk).max())
-                        g = min(max(0.5 / max(pk, 1e-4), 1.0), 8.0)
-                        kws_stream.accept_waveform(vio.SAMPLE_RATE, chunk * g)
-                        while self.kws.is_ready(kws_stream):
-                            self.kws.decode_stream(kws_stream)
-                        res = self.kws.get_result(kws_stream)
-                        if not (res and res.strip()):
-                            continue
-                        self.log("检测到唤醒词:", res.strip())
-                        self.kws.reset_stream(kws_stream)
-                        self.converse(st, vad)
-                        self.kws.reset_stream(kws_stream)
+                    self.log("麦克风已打开，正在收音（激活）")
+                    self.tts.say(
+                        cfg.get("wake_reply", "来啦来啦～人家来啦呀～"),
+                        rate=cfg.get("wake_reply_rate", "-25%"),
+                        pitch=cfg.get("wake_reply_pitch", "+38Hz"),
+                    )
+                    t_s = time.time()
+                    while not self.tts.speaking and time.time() - t_s < 1.0:
+                        if self._aborted():
+                            break
+                        st.read(1600)
+                    while self.tts.speaking:
+                        if self._aborted():
+                            break
+                        st.read(1600)
+                    time.sleep(0.05)
+                    self.play_ding(1)
+                    self.converse(st, vad)
             except Exception as e:
+                if self._stop_evt.is_set():
+                    break
                 self.log("音频流异常，2秒后重试:", repr(e))
                 time.sleep(2)
 
