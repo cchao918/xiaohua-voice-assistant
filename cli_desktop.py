@@ -17,8 +17,8 @@ sys.path.insert(0, BASE)
 
 import app_env
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from xiaohua_tray import STYLE, VOICES, _parse_pitch, _parse_rate, make_cat_icon
+from xiaohua_tray import STYLE, VOICES, _draw_cat, _parse_pitch, _parse_rate
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "XiaohuaVoiceAssistantCLI"
@@ -86,6 +86,53 @@ def log_path():
     return app_env.user_path(load_cfg().get("log_file", "cli_desktop.log"))
 
 
+def _draw_cli_badge(p, s):
+    """右下角终端徽章：深色圆角底 + 薄荷绿 >_ 符号。"""
+    p.setRenderHint(QPainter.Antialiasing, True)
+    bx, by, bw, bh = 0.55 * s, 0.60 * s, 0.41 * s, 0.33 * s
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(bx, by, bw, bh), 0.085 * s, 0.085 * s)
+    border = QPen(QColor("#FFF6F0"), max(1.0, 0.035 * s))
+    p.setPen(border)
+    p.setBrush(QColor("#4A4442"))
+    p.drawPath(path)
+
+    pen = QPen(QColor("#7BE495"), max(1.3, 0.055 * s))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    x0 = bx + bw * 0.18
+    y0 = by + bh * 0.24
+    w = bw * 0.28
+    h = bh * 0.52
+    chev = QPainterPath()
+    chev.moveTo(x0, y0)
+    chev.lineTo(x0 + w, y0 + h / 2)
+    chev.lineTo(x0, y0 + h)
+    p.drawPath(chev)
+    ux = x0 + w * 1.55
+    uy = y0 + h
+    p.drawLine(QPointF(ux, uy), QPointF(ux + w * 1.0, uy))
+
+
+def _draw_cat_cli(p, s):
+    _draw_cat(p, s)
+    _draw_cli_badge(p, s)
+
+
+def make_cli_cat_icon():
+    icon = QIcon()
+    for sz in (16, 20, 24, 32, 48, 64, 128, 256):
+        pix = QPixmap(sz, sz)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        _draw_cat_cli(p, sz)
+        p.end()
+        icon.addPixmap(pix)
+    return icon
+
+
 def icon_path():
     if IS_WINDOWS:
         return os.path.join(BASE, "assets", "xiaohua.ico")
@@ -93,7 +140,11 @@ def icon_path():
         installed = "/usr/share/icons/hicolor/256x256/apps/xiaohua-voice-assistant.png"
         if os.path.exists(installed):
             return installed
-    for p in (os.path.join(BASE, "assets", "xiaohua.png"), os.path.join(app_env.RES_DIR, "assets", "xiaohua.png")):
+    for p in (
+        os.path.join(BASE, "assets", "xiaohua-cli.png"),
+        os.path.join(app_env.RES_DIR, "assets", "xiaohua-cli.png"),
+        os.path.join(BASE, "assets", "xiaohua.png"),
+    ):
         if os.path.exists(p):
             return p
     return ""
@@ -551,7 +602,7 @@ class SettingsWindow(QWidget):
 
 class CatTray(QSystemTrayIcon):
     def __init__(self, win):
-        super().__init__(make_cat_icon())
+        super().__init__(make_cli_cat_icon())
         self.win = win
         self.menu = QMenu()
         self.act_voice = QAction("暂停", self.menu)
@@ -577,7 +628,7 @@ class CatTray(QSystemTrayIcon):
 
     def _wake(self):
         if not ACTIVE["active"]:
-            self.showMessage("小花语音助手 CLI 版", "收音已暂停，右键点「激活」再叫小花喵", make_cat_icon(), 3000)
+            self.showMessage("小花语音助手 CLI 版", "收音已暂停，右键点「激活」再叫小花喵", make_cli_cat_icon(), 3000)
             return
         a = ASSIST.get("a")
         if a is not None:
@@ -635,7 +686,7 @@ def main():
         os.environ["QT_QPA_PLATFORM"] = "xcb"
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    icon = make_cat_icon()
+    icon = make_cli_cat_icon()
     app.setWindowIcon(icon)
     cfg = load_cfg()
     ACTIVE["active"] = bool(cfg.get("voice_active", True))
