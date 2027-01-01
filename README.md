@@ -155,7 +155,7 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 
 ## 小花语音助手 CLI 版（cli_desktop）
 
-和桌面端版几乎完全一样的小花语音助手（同样的托盘小猫、唤醒词、离线识别、朗读、设置页与配置项），区别只是把对接 Qoder 桌面端换成调用本机 Qoder CLI（`qoderclicn`），不需要打开 Qoder 窗口：
+和桌面端版几乎完全一样的小花语音助手（同样的托盘小猫、离线识别、朗读、设置页与配置项，图标右下角多一个 `>_` 终端徽章以示 CLI 版），区别只是把对接 Qoder 桌面端换成调用本机 Qoder CLI（`qoderclicn`），不需要打开 Qoder 窗口：
 
 ```bash
 ./start_cli_desktop.sh            # 托盘待命
@@ -164,10 +164,10 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 
 也可以在启动器里搜索「小花语音助手 CLI 版」（已安装桌面项）。
 
-- **语音流程与桌面端版一致**：喊「小花小花」唤醒 → 播放唤醒应答语 → 连续对话 / 没听清自动重试 / 说「拜拜」结束 / 说「退出小花」退出 → 回复自动朗读；办事类回复精简播报。
-- **托盘右键三菜单**：**激活 / 暂停**（暂停时停止收音并释放麦克风，激活后恢复听唤醒词；状态存配置 `voice_active`）、**设置**、**退出**。左键点击托盘小猫图标唤醒小花。
-- **对接 Qoder CLI**：以 `qoderclicn --output-format stream-json -p` 调用并解析回复与工具调用；每次唤醒新开会话（由 `new_task_per_wake` 控制），连续对话自动 `--resume` 续接。
-- **设置页**：与桌面端版同款分组（常规、唤醒与对话、提示语、音色与朗读），把「交互方式」换成固定的 Qoder CLI 配置组（CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具、额外参数、检测 CLI）。
+- **语音流程与桌面端版一致**：不再使用唤醒词，激活后直接收音 → 播放激活应答语 → 连续对话 / 没听清自动重试 / 说「拜拜」暂停 / 说「退出小花」退出 → 回复自动朗读；办事类回复精简播报。
+- **托盘右键三菜单**：**激活 / 暂停**（暂停时停止收音并释放麦克风，激活后立即开始收音）、**设置**、**退出**。左键点击托盘小猫图标也可激活收音。
+- **对接 Qoder CLI**：以 `qoderclicn --output-format stream-json -p` 调用并解析回复与工具调用；每次激活新开会话（由 `new_task_per_wake` 控制），连续对话自动 `--resume` 续接。
+- **设置页**：与桌面端版同款分组（常规、收音与对话、提示语、音色与朗读），把「交互方式」换成固定的 Qoder CLI 配置组（CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具、额外参数、检测 CLI）。
 - **配置位置**：`~/.config/xiaohua-voice-assistant/cli_desktop.json`，字段与桌面端版 `config.json` 一致，`backend` 固定为 `cli`；日志 `~/.local/share/xiaohua-voice-assistant/cli_desktop.log`。
 
 ## 配置说明（config.json）
