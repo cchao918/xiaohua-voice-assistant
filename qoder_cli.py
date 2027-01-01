@@ -35,7 +35,7 @@ def find_cli(cfg):
 def cli_version(cfg, timeout=10):
     exe = find_cli(cfg)
     if not exe:
-        return False, "未找到 Qoder CLI，请先安装（qodercn）"
+        return False, "未找到 Qoder CLI，请先安装 Qoder CLI（qoderclicn）"
     try:
         r = subprocess.run(
             [exe, "--version"],
@@ -162,7 +162,7 @@ def _friendly_error(err, stderr_tail):
     blob = f"{err or ''}\n{stderr_tail or ''}"
     low = blob.lower()
     if "not logged in" in low or "未登录" in blob or "/login" in low:
-        return "Qoder CLI 还没登录，请先在终端运行 qodercn login 完成登录"
+        return "Qoder CLI 还没登录，请先在终端运行 qoderclicn login 完成登录"
     return (err or stderr_tail or "Qoder CLI 没有返回内容").strip()[:200]
 
 
@@ -195,7 +195,7 @@ def run_cli(args, cfg, log=print):
             "reply": "",
             "used_action": False,
             "session_id": None,
-            "error": "未找到 Qoder CLI，请先安装（qodercn）或在设置里填写 CLI 路径",
+            "error": "未找到 Qoder CLI，请先安装 Qoder CLI（qoderclicn）或在设置里填写 CLI 路径",
             "returncode": -1,
         }
     except Exception as e:
@@ -322,7 +322,7 @@ class QoderCli:
                 "reply": "",
                 "used_action": False,
                 "session_id": self.session_id,
-                "error": "未找到 Qoder CLI，请先安装（qodercn）或在设置里填写 CLI 路径",
+                "error": "未找到 Qoder CLI，请先安装 Qoder CLI（qoderclicn）或在设置里填写 CLI 路径",
                 "returncode": -1,
             }
         args = build_args(self.cfg, exe, text, self.session_id)

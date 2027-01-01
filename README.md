@@ -7,7 +7,7 @@
 - **语音唤醒**：离线唤醒词「小花小花」（sherpa-onnx KWS），也可以左键点击托盘里的小猫头像直接唤醒。
 - **离线识别**：Silero VAD 断句 + SenseVoice 中文语音识别，全部在本机完成。
 - **注入 Qoder 桌面端**：自动把说的话填进 Qoder CN 输入框并发送；每次唤醒新开一个任务，连续对话留在同一个任务里。
-- **Qoder CLI 后端（可选）**：改用本机 `qodercn`（Qoder CLI CN）的 print 模式非交互对话，不依赖桌面窗口；在设置页「Qoder CLI」分组里切换交互方式、CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具与额外参数，同一会话内自动 `--resume` 续接上下文。
+- **Qoder CLI 后端（可选）**：改用本机 `qoderclicn`（Qoder CLI CN）的 print 模式非交互对话，不依赖桌面窗口；在设置页「Qoder CLI」分组里切换交互方式、CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具与额外参数，同一会话内自动 `--resume` 续接上下文。
 - **智能朗读**：
   - 日常问答 / 闲聊 → 朗读整段回复；
   - 办事类任务（会自动调用工具干活）→ 只播报关键信息、需要确认的问题和最终结果，中间过程不念；
@@ -27,7 +27,7 @@
 | `qoder_ui_win.py` | Windows：Qoder CN 窗口 UIA 自动化注入 |
 | `qoder_ui_linux.py` | Linux X11：Qoder CN 窗口激活、`xdotool` + `xclip` 注入与新建任务 |
 | `qoder_session.py` | 会话 jsonl 解析、回复提取、回复精简与朗读清洗（跨平台） |
-| `qoder_cli.py` | Qoder CLI 后端：查找 `qodercn`、拼装参数、运行 print 模式并解析 `stream-json` 输出 |
+| `qoder_cli.py` | Qoder CLI 后端：查找 `qoderclicn`、拼装参数、运行 print 模式并解析 `stream-json` 输出 |
 | `app_env.py` | 配置读写与源码 / 打包运行时的路径统一 |
 | `keywords.txt` | 唤醒词定义 |
 | `assets/xiaohua.ico` / `assets/xiaohua.png` | Windows / Linux 三花猫程序图标 |
@@ -140,7 +140,7 @@ Linux 下配置与日志位置：
 # 安装 Qoder CLI CN（Linux/macOS）
 curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash
 # 首次登录（浏览器授权）
-qodercn login
+qoderclicn login
 ```
 
 然后二选一：
@@ -148,7 +148,7 @@ qodercn login
 - 打开设置页，在「Qoder CLI（命令行交互）」分组把「交互方式」改成「Qoder CLI」，点「检测 CLI」确认可用后保存；
 - 或者直接用 CLI 版启动脚本：`./start_xiaohua_cli.sh`（等价于设置 `XIAOHUA_BACKEND=cli` 或传 `--cli`）。
 
-CLI 后端以 `qodercn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，每次唤醒新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」。
+CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，每次唤醒新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」。
 
 ## 配置说明（config.json）
 
@@ -170,7 +170,7 @@ CLI 后端以 `qodercn --output-format stream-json -p "指令"` 非交互运行�
 | `qoder_window_title` | `Qoder CN` | Qoder 窗口标题 |
 | `projects_dir` | 空（自动用 `~/.qoder-cn/projects`） | Qoder 会话记录目录 |
 | `backend` | `desktop` | 交互后端：`desktop`（注入桌面端）/ `cli`（Qoder CLI） |
-| `cli_command` | 空（自动检测 `qodercn` / `qoderclicn` / `qoder`） | Qoder CLI 可执行文件路径 |
+| `cli_command` | 空（自动检测 `qoderclicn` / `qodercn` / `qoder`） | Qoder CLI 可执行文件路径 |
 | `cli_cwd` | 空（用户主目录） | CLI 工作目录（`-w`） |
 | `cli_model` | 空（CLI 默认模型） | 指定模型（`--model`） |
 | `cli_permission_mode` | `default` | `default` / `accept_edits` / `bypass`（跳过所有权限检查） |

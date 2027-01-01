@@ -357,7 +357,7 @@ class SettingsWindow(QWidget):
         row_cli_test = QHBoxLayout()
         row_cli_test.addWidget(self.btn_test_cli)
         row_cli_test.addStretch(1)
-        lbl_cli_hint = QLabel("首次使用请先在终端运行 qodercn login 登录；命令行模式会直接复用本机 CLI 配置。")
+        lbl_cli_hint = QLabel("首次使用请先在终端运行 qoderclicn login 登录；命令行模式会直接复用本机 CLI 配置。")
         lbl_cli_hint.setObjectName("hint")
         lbl_cli_hint.setWordWrap(True)
         fcli.addRow("交互方式：", self.cb_backend)
@@ -612,7 +612,7 @@ class SettingsWindow(QWidget):
         )
         exe = find_cli(cfg)
         if not exe:
-            self._flash("没找到 Qoder CLI，请先安装 qodercn 或填写路径")
+            self._flash("没找到 Qoder CLI，请先安装 qoderclicn 或填写路径")
             return
         ok, msg = cli_version(cfg)
         if ok:
