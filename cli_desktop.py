@@ -8,7 +8,7 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QAction, QColor, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -59,6 +59,10 @@ DEFAULT_CFG = {
     "cli_extra_args": "",
     "reply_timeout_sec": 900,
     "autostart": False,
+    "voice_active": True,
+    "models_dir": "models",
+    "keywords_file": "keywords.txt",
+    "input_device": None,
 }
 
 EXTRA_STYLE = """
@@ -72,6 +76,7 @@ QLabel#bubbleSystem { color: #B59A8E; font-size: 12px; padding: 2px 4px; }
 QLabel#bubbleError { background: #FFECEC; border: 1px solid #FFC9C9; border-radius: 10px; padding: 8px 10px; color: #C05050; }
 QLabel#who { color: #E8758A; font-weight: bold; font-size: 12px; }
 QLabel#statusLine { color: #B59A8E; font-weight: normal; }
+QLabel#voiceTag { color: #E8758A; font-weight: bold; }
 QPlainTextEdit#input { background: #FFFBF8; border: 1px solid #EFD3C2; border-radius: 10px; padding: 6px; color: #4A3B36; }
 QPushButton#send { background: #FFB3C1; color: #FFFFFF; border: none; border-radius: 10px; padding: 10px 20px; font-weight: bold; }
 QPushButton#send:hover { background: #FF9FB0; }
@@ -611,6 +616,118 @@ class SettingsDialog(QDialog):
         self.accept()
 
 
+class VoiceListener(QThread):
+    recognized = Signal(str)
+    state = Signal(str)
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            import numpy as np
+            import sherpa_onnx as so
+            import sounddevice as sd
+            import voice_io as vio
+        except Exception as e:
+            self.state.emit(f"语音组件加载失败：{e}")
+            return
+        try:
+            models_dir = app_env.res_path(self.cfg.get("models_dir", "models"))
+            kws = vio.make_kws(models_dir, app_env.res_path(self.cfg.get("keywords_file", "keywords.txt")))
+            vad_cfg = vio.make_vad_config(models_dir)
+            asr = vio.make_asr(models_dir)
+        except Exception as e:
+            self.state.emit(f"语音模型加载失败：{e}")
+            return
+        if self._stop:
+            return
+        try:
+            with sd.InputStream(
+                device=self.cfg.get("input_device"),
+                samplerate=vio.SAMPLE_RATE,
+                channels=1,
+                dtype="float32",
+                blocksize=1600,
+            ) as st:
+                kws_stream = kws.create_stream()
+                self.state.emit("等待唤醒词「小花小花」")
+                while not self._stop:
+                    data, _ = st.read(1600)
+                    chunk = data.reshape(-1).astype(np.float32)
+                    pk = float(np.abs(chunk).max())
+                    g = min(max(0.5 / max(pk, 1e-4), 1.0), 8.0)
+                    kws_stream.accept_waveform(vio.SAMPLE_RATE, chunk * g)
+                    while kws.is_ready(kws_stream):
+                        kws.decode_stream(kws_stream)
+                    res = kws.get_result(kws_stream)
+                    if not (res and res.strip()):
+                        continue
+                    kws.reset_stream(kws_stream)
+                    self.state.emit("听到唤醒词，请说指令…")
+                    text = self._capture(st, so, np, vio, vad_cfg, asr)
+                    if self._stop:
+                        break
+                    if text:
+                        self.recognized.emit(text)
+                        self.state.emit("等待唤醒词「小花小花」")
+                    else:
+                        self.state.emit("没听清，再喊我一次吧")
+        except Exception as e:
+            if not self._stop:
+                self.state.emit(f"麦克风异常：{e}")
+
+    def _capture(self, st, so, np, vio, vad_cfg, asr):
+        vad = so.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=20)
+        vad.reset()
+        buf = np.zeros(0, dtype=np.float32)
+        segs = []
+        started = False
+        t0 = time.time()
+        last_speech = t0
+        while not self._stop:
+            data, _ = st.read(1600)
+            chunk = data.reshape(-1).astype(np.float32)
+            pk = float(np.abs(chunk).max())
+            g = min(max(0.5 / max(pk, 1e-4), 1.0), 16.0)
+            chunk = chunk * g
+            buf = np.concatenate([buf, chunk])
+            buf = vio.vad_feed(vad, buf)
+            if vad.is_speech_detected():
+                started = True
+                last_speech = time.time()
+            new = vio.vad_drain_segments(vad)
+            if new:
+                segs.extend(new)
+            now = time.time()
+            if segs and not vad.is_speech_detected():
+                break
+            if not started and now - t0 > 7:
+                return ""
+            if started and now - last_speech > 4:
+                vad.flush()
+                segs.extend(vio.vad_drain_segments(vad))
+                break
+            if now - t0 > 20:
+                vad.flush()
+                segs.extend(vio.vad_drain_segments(vad))
+                break
+        if not segs:
+            return ""
+        audio = np.concatenate(segs)
+        if len(audio) < int(0.25 * vio.SAMPLE_RATE):
+            return ""
+        try:
+            return vio.transcribe(asr, audio)
+        except Exception:
+            return ""
+
+
 class MainWindow(QWidget):
     def __init__(self, cfg):
         super().__init__()
@@ -622,6 +739,8 @@ class MainWindow(QWidget):
         self._allow_close = False
         self._tray_hint_shown = False
         self._cli_ver = ""
+        self.voice_thread = None
+        self.voice_active = False
         self.setWindowTitle("Qoder CLI 桌面版")
         self.setObjectName("root")
         self.setStyleSheet(STYLE + EXTRA_STYLE)
@@ -630,6 +749,7 @@ class MainWindow(QWidget):
         self._build()
         self._probe_cli()
         self._refresh_header()
+        self.set_voice_active(bool(self.cfg.get("voice_active", True)), persist=False)
 
     def _build(self):
         root = QVBoxLayout(self)
@@ -665,6 +785,9 @@ class MainWindow(QWidget):
         root.addWidget(self.chat, 1)
 
         prog = QHBoxLayout()
+        self.lbl_voice = QLabel("")
+        self.lbl_voice.setObjectName("voiceTag")
+        prog.addWidget(self.lbl_voice)
         self.lbl_status = QLabel("就绪")
         self.lbl_status.setObjectName("statusLine")
         prog.addWidget(self.lbl_status, 1)
@@ -721,6 +844,47 @@ class MainWindow(QWidget):
         self.btn_stop.setEnabled(busy)
         self.btn_new.setEnabled(not busy)
         self.btn_history.setEnabled(not busy)
+
+    def toggle_voice(self):
+        self.set_voice_active(not self.voice_active)
+
+    def set_voice_active(self, active, persist=True):
+        self.voice_active = bool(active)
+        if self.voice_active:
+            if self.voice_thread is None or not self.voice_thread.isRunning():
+                self.voice_thread = VoiceListener(self.cfg)
+                self.voice_thread.recognized.connect(self._on_voice_text)
+                self.voice_thread.state.connect(self._on_voice_state)
+                self.voice_thread.start()
+        else:
+            if self.voice_thread is not None:
+                self.voice_thread.stop()
+                self.voice_thread.wait(3000)
+                self.voice_thread = None
+        if persist:
+            self.cfg["voice_active"] = self.voice_active
+            save_cfg(self.cfg)
+        self._update_voice_ui()
+
+    def _update_voice_ui(self):
+        if self.voice_active:
+            self.lbl_voice.setText("🎤 收音已激活")
+        else:
+            self.lbl_voice.setText("🔇 收音已暂停")
+        if self.tray is not None and hasattr(self.tray, "refresh_voice"):
+            self.tray.refresh_voice()
+
+    def _on_voice_state(self, msg):
+        if self.voice_active and not self.busy:
+            self.lbl_status.setText(f"语音：{msg}")
+
+    def _on_voice_text(self, text):
+        if self.busy:
+            self.ed_input.setPlainText(text)
+            self.lbl_status.setText("收到语音，当前还在回复，已填入输入框")
+            return
+        self.ed_input.setPlainText(text)
+        self.send()
 
     def send(self):
         if self.busy:
@@ -864,6 +1028,13 @@ class MainWindow(QWidget):
                 self.worker.cancel()
             except Exception:
                 pass
+        if self.voice_thread is not None:
+            try:
+                self.voice_thread.stop()
+                self.voice_thread.wait(2000)
+            except Exception:
+                pass
+            self.voice_thread = None
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
@@ -873,17 +1044,27 @@ class CliTray(QSystemTrayIcon):
     def __init__(self, win):
         super().__init__(make_cat_icon())
         self.win = win
-        self.setToolTip("Qoder CLI 桌面版\n左键：打开/隐藏窗口\n右键：菜单")
-        menu = QMenu()
-        act_open = menu.addAction("打开主窗口")
-        act_open.triggered.connect(win.show_and_raise)
-        act_new = menu.addAction("新建会话")
-        act_new.triggered.connect(lambda: (win.show_and_raise(), win.new_session()))
-        menu.addSeparator()
-        act_quit = menu.addAction("退出")
-        act_quit.triggered.connect(win.quit_app)
-        self.setContextMenu(menu)
+        self.menu = QMenu()
+        self.act_voice = QAction("暂停", self.menu)
+        self.act_voice.triggered.connect(win.toggle_voice)
+        self.act_settings = QAction("设置", self.menu)
+        self.act_settings.triggered.connect(win.open_settings)
+        self.act_quit = QAction("退出", self.menu)
+        self.act_quit.triggered.connect(win.quit_app)
+        self.menu.addAction(self.act_voice)
+        self.menu.addAction(self.act_settings)
+        self.menu.addAction(self.act_quit)
+        self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
+        self.refresh_voice()
+
+    def refresh_voice(self):
+        active = self.win.voice_active
+        self.act_voice.setText("暂停" if active else "激活")
+        if active:
+            self.setToolTip("Qoder CLI 桌面版\n收音：已激活（说「小花小花」唤醒）\n左键：打开/隐藏窗口\n右键：菜单")
+        else:
+            self.setToolTip("Qoder CLI 桌面版\n收音：已暂停\n左键：打开/隐藏窗口\n右键：菜单")
 
     def _on_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -933,6 +1114,7 @@ def main():
     win.setWindowIcon(icon)
     tray = CliTray(win)
     win.tray = tray
+    win._update_voice_ui()
     tray.show()
     if "--show" in sys.argv:
         win.show()
