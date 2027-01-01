@@ -32,8 +32,8 @@
   "draft_prompt": "输入框里有字，先不发送",
   "conv_timeout_sec": 8,
   "max_capture_retries": 2,
-  "conv_end_prompt": "我先待命啦，需要我就喊小花小花哦",
-  "bye_prompt": "拜拜，需要我就喊小花小花哦",
+  "conv_end_prompt": "我先待命啦，需要我就喊小花宝宝哦",
+  "bye_prompt": "拜拜，需要我就喊小花宝宝哦",
   "reply_timeout_sec": 900,
   "busy_wait_sec": 240,
   "log_file": "xiaohua.log",
@@ -42,5 +42,5 @@
   "llm_model": "DeepSeek-V4.1-Flash",
   "llm_timeout_sec": 15,
   "conversation_log_keep_days": 35,
-  "wake_word": "小花小花"
+  "wake_word": "小花宝宝"
 }

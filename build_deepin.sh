@@ -143,7 +143,7 @@ Installed-Size: ${INSTALLED_SIZE}
 Depends: libportaudio2, xdotool, xclip, wmctrl, libxcb-cursor0, libegl1, libgl1, libxkbcommon-x11-0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-xinerama0
 Recommends: espeak-ng
 Maintainer: chenchao <chenchao@localhost>
-Description: 小花语音助手：喊一声「小花小花」唤醒，语音对话本机 Qoder CN 并朗读回复。
+Description: 小花语音助手：喊一声「小花宝宝」唤醒，语音对话本机 Qoder CN 并朗读回复。
 CONTROL
 mkdir -p "$OUT"
 DEB="$OUT/${APP_NAME}_${VERSION}_amd64.deb"

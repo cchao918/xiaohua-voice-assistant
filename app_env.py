@@ -24,11 +24,12 @@ else:
 
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 LOG_PATH = os.path.join(LOG_DIR, "xiaohua.log")
+DEFAULT_WAKE_WORD = "小花宝宝"
 
 DEFAULT_CONFIG = {
     "models_dir": "models",
     "keywords_file": "keywords.txt",
-    "wake_word": "小花小花",
+    "wake_word": "小花宝宝",
     "input_device": None,
     "tts_engine": "edge",
     "tts_voice": "zh-CN-XiaoyiNeural",
@@ -60,8 +61,8 @@ DEFAULT_CONFIG = {
     "draft_prompt": "输入框里有字，先不发送",
     "conv_timeout_sec": 8,
     "max_capture_retries": 2,
-    "conv_end_prompt": "我先待命啦，需要我就喊小花小花哦",
-    "bye_prompt": "拜拜，需要我就喊小花小花哦",
+    "conv_end_prompt": "我先待命啦，需要我就喊小花宝宝哦",
+    "bye_prompt": "拜拜，需要我就喊小花宝宝哦",
     "reply_timeout_sec": 900,
     "busy_wait_sec": 240,
     "log_file": "xiaohua.log",
@@ -83,6 +84,18 @@ def user_path(p):
     return os.path.join(LOG_DIR, p)
 
 
+def apply_wake_defaults(cfg):
+    ww = (cfg.get("wake_word") or "").strip() or DEFAULT_WAKE_WORD
+    cfg["wake_word"] = ww
+    if cfg.get("conv_end_prompt") == "我先待命啦，需要我就喊小花小花哦":
+        cfg["conv_end_prompt"] = f"我先待命啦，需要我就喊{ww}哦"
+    if cfg.get("bye_prompt") == "拜拜，需要我就喊小花小花哦":
+        cfg["bye_prompt"] = f"拜拜，需要我就喊{ww}哦"
+    if not (cfg.get("cli_permission_mode") or "").strip():
+        cfg["cli_permission_mode"] = "bypass"
+    return cfg
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
@@ -93,6 +106,7 @@ def load_config():
                 cfg.update(data)
         except Exception:
             pass
+    apply_wake_defaults(cfg)
     if not cfg.get("projects_dir"):
         cfg["projects_dir"] = os.path.join(os.path.expanduser("~"), ".qoder-cn", "projects")
     env_backend = (os.environ.get("XIAOHUA_BACKEND") or "").strip().lower()

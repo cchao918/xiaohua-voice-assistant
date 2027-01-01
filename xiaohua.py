@@ -1,4 +1,4 @@
-"""小花语音助手: 唤醒词「小花小花」-> 录音转写 -> 注入 Qoder 桌面端 -> 朗读回复."""
+"""小花语音助手: 唤醒词「小花宝宝」-> 录音转写 -> 注入 Qoder 桌面端 -> 朗读回复."""
 import json
 import os
 import queue
@@ -72,8 +72,8 @@ class VoiceAssistant:
         self.tts.prewarm(
             [
                 self.cfg.get("no_speech_prompt", "没听清，再喊我一次吧"),
-                self.cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦"),
-                self.cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"),
+                self._conv_end_prompt(),
+                self._bye_prompt(),
                 "好的，语音助手已关闭",
                 "小花语音助手已启动",
             ]
@@ -97,11 +97,20 @@ class VoiceAssistant:
             self.wake_requested.clear()
         else:
             if self._paused.is_set():
-                self.log("激活: 开始监听唤醒词「小花小花」")
+                self.log(f"激活: 开始监听唤醒词「{self._wake_word()}」")
             self._paused.clear()
 
     def is_paused(self):
         return self._paused.is_set()
+
+    def _wake_word(self):
+        return (self.cfg.get("wake_word") or app_env.DEFAULT_WAKE_WORD).strip() or app_env.DEFAULT_WAKE_WORD
+
+    def _conv_end_prompt(self):
+        return self.cfg.get("conv_end_prompt") or f"我先待命啦，需要我就喊{self._wake_word()}哦"
+
+    def _bye_prompt(self):
+        return self.cfg.get("bye_prompt") or f"拜拜，需要我就喊{self._wake_word()}哦"
 
     def request_stop(self):
         self._stop_evt.set()
@@ -111,7 +120,7 @@ class VoiceAssistant:
         return self._paused.is_set() or self._stop_evt.is_set()
 
     def _resolve_keywords_file(self, models_dir):
-        wake_word = (self.cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+        wake_word = self._wake_word()
         fallback = app_env.res_path(self.cfg.get("keywords_file", "keywords.txt"))
         safe = re.sub(r"[^\w\u4e00-\u9fff-]", "_", wake_word)
         out = app_env.user_path("keywords_%s.txt" % safe)
@@ -318,7 +327,8 @@ class VoiceAssistant:
         if self._aborted():
             return None
         if speak:
-            self.tts.say(speak, rate=speak_rate, pitch=speak_pitch)
+            # 提示音并入应答语音尾部一起播放，避免应答完毕后提示音还要额外等待启动
+            self.tts.say(speak, rate=speak_rate, pitch=speak_pitch, tail_wav=self.ding_path)
             t_s = time.time()
             while not self.tts.speaking and time.time() - t_s < 1.0:
                 if self._aborted():
@@ -329,7 +339,8 @@ class VoiceAssistant:
                     return None
                 st.read(1600)
             time.sleep(0.01)
-        self.play_ding(2 if retry_cue else 1)
+        else:
+            self.play_ding(2 if retry_cue else 1)
         vad.reset()
         buf = np.zeros(0, dtype=np.float32)
         segs = []
@@ -409,7 +420,7 @@ class VoiceAssistant:
                 self.tts.say(
                     cfg.get("no_speech_prompt", "没听清，再喊我一次吧")
                     if first
-                    else cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦")
+                    else self._conv_end_prompt()
                 )
                 return
             retries = 0
@@ -419,7 +430,7 @@ class VoiceAssistant:
                 self.tts.say("好的，语音助手已关闭", wait=True)
                 os._exit(0)
             if nt in BYE_PHRASES:
-                self.tts.say(cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"), wait=True)
+                self.tts.say(self._bye_prompt(), wait=True)
                 return
             is_first = first and bool(cfg.get("new_task_per_wake", True))
             first = False
@@ -440,7 +451,7 @@ class VoiceAssistant:
         time.sleep(0.1)
         while self.tts.speaking:
             time.sleep(0.05)
-        ww0 = (cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+        ww0 = self._wake_word()
         self.log(f"已待命，等待唤醒词「{ww0}」或托盘左键直接聆听")
         vad = so.VoiceActivityDetector(self.vad_cfg, buffer_size_in_seconds=20)
         while not self._stop_evt.is_set():
@@ -456,7 +467,7 @@ class VoiceAssistant:
                     blocksize=1600,
                 ) as st:
                     kws_stream = self.kws.create_stream()
-                    wake_word = (self.cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+                    wake_word = self._wake_word()
                     self.log(f"麦克风已打开，监听唤醒词「{wake_word}」")
                     while not self._stop_evt.is_set() and not self._paused.is_set():
                         if self._kws_dirty:
@@ -465,7 +476,7 @@ class VoiceAssistant:
                                 m2 = app_env.res_path(cfg["models_dir"])
                                 self.kws = vio.make_kws(m2, self._resolve_keywords_file(m2))
                                 kws_stream = self.kws.create_stream()
-                                wake_word = (cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+                                wake_word = self._wake_word()
                                 self.log(f"唤醒词已更新为「{wake_word}」")
                             except Exception as e:
                                 self.log("更新唤醒词失败:", repr(e))

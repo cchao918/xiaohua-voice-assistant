@@ -278,11 +278,11 @@ class TTS:
                     self._cache[key] = mp3
         return mp3
 
-    def _edge_try(self, text, voice=None, rate=None, pitch=None, tries=2):
+    def _edge_try(self, text, voice=None, rate=None, pitch=None, tries=2, tail_wav=None):
         last = None
         for _ in range(tries):
             try:
-                self._say_edge(text, voice, rate, pitch)
+                self._say_edge(text, voice, rate, pitch, tail_wav=tail_wav)
                 return True
             except Exception as e:
                 last = e
@@ -302,7 +302,7 @@ class TTS:
 
         threading.Thread(target=_run, daemon=True).start()
 
-    def _say_edge(self, text, voice=None, rate=None, pitch=None):
+    def _say_edge(self, text, voice=None, rate=None, pitch=None, tail_wav=None):
         import miniaudio
 
         mp3 = self._edge_synth(text, voice, rate, pitch)
@@ -317,8 +317,16 @@ class TTS:
             sr = 24000
             start = max(0, int(idx[0]) - int(0.02 * sr))
             end = min(len(arr), int(idx[-1]) + int(0.06 * sr))
-            pcm = arr[start:end]
-            pcm = np.clip(pcm * 32768.0, -32768, 32767).astype("<i2").tobytes()
+            arr = arr[start:end]
+        if tail_wav:
+            try:
+                with wave.open(tail_wav, "rb") as tw:
+                    if tw.getnchannels() == 1 and tw.getsampwidth() == 2 and tw.getframerate() == 24000:
+                        tail = np.frombuffer(tw.readframes(tw.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
+                        arr = np.concatenate([arr, np.zeros(int(0.03 * 24000), dtype=np.float32), tail])
+            except Exception:
+                pass
+        pcm = np.clip(arr * 32768.0, -32768, 32767).astype("<i2").tobytes()
         with wave.open(self._tmp_wav, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
@@ -373,20 +381,25 @@ class TTS:
             item = self.q.get()
             if item is None:
                 break
-            text, ev, voice, rate, pitch = item
+            text, ev, voice, rate, pitch, tail_wav = item
             self.speaking = True
-            for sent in split_sentences(text):
+            sentences = split_sentences(text)
+            for si, sent in enumerate(sentences):
+                tail = tail_wav if si == len(sentences) - 1 else None
+                tail_played = False
                 try:
                     if self.engine == "edge":
                         try:
-                            self._edge_try(sent, voice, rate, pitch)
+                            self._edge_try(sent, voice, rate, pitch, tail_wav=tail)
+                            tail_played = bool(tail)
                             continue
                         except Exception as e:
                             self.log(f"edge-tts 播放失败，回退离线语音: {e!r}")
                             fixed = re.sub(r"[^\u4e00-\u9fff\w，。！？、；：\s.%+\-]", "", sent).strip()
                             if fixed and fixed != sent:
                                 try:
-                                    self._edge_try(fixed, voice, rate, pitch)
+                                    self._edge_try(fixed, voice, rate, pitch, tail_wav=tail)
+                                    tail_played = bool(tail)
                                     continue
                                 except Exception:
                                     pass
@@ -396,18 +409,23 @@ class TTS:
                         self._say_espeak(sent)
                 except Exception as e:
                     self.log(f"TTS 播放失败: {e!r}")
+                if tail and not tail_played:
+                    try:
+                        play_wav(tail, blocking=True)
+                    except Exception:
+                        pass
             time.sleep(0.05)
             self.speaking = False
             if ev is not None:
                 ev.set()
 
-    def say(self, text, wait=False, voice=None, rate=None, pitch=None):
+    def say(self, text, wait=False, voice=None, rate=None, pitch=None, tail_wav=None):
         if not text:
             if wait:
                 return
             return
         ev = threading.Event() if wait else None
-        self.q.put((text, ev, voice, rate, pitch))
+        self.q.put((text, ev, voice, rate, pitch, tail_wav))
         if ev is not None:
             ev.wait()
 

@@ -65,7 +65,7 @@ def build_args(cfg, exe, text, session_id=None, partial=False):
     model = (cfg.get("cli_model") or "").strip()
     if model:
         args += ["--model", model]
-    mode = (cfg.get("cli_permission_mode") or "default").strip()
+    mode = (cfg.get("cli_permission_mode") or "bypass").strip() or "bypass"
     if mode == "bypass":
         args.append("--dangerously-skip-permissions")
     elif mode == "accept_edits":

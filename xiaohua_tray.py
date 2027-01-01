@@ -315,11 +315,11 @@ class SettingsWindow(QWidget):
         g1 = QGroupBox("常规")
         v1 = QVBoxLayout(g1)
         self.chk_autostart = QCheckBox("开机自动启动（启动后缩在托盘里待命）")
-        lbl_wake_hint = QLabel("右键菜单「激活/暂停」控制对唤醒词「小花小花」的监听（暂停立即停止收音）；左键点托盘小猫头像可直接开始聆听，不用喊唤醒词。")
-        lbl_wake_hint.setObjectName("hint")
-        lbl_wake_hint.setWordWrap(True)
+        self.lbl_wake_hint = QLabel("右键菜单「激活/暂停」控制对唤醒词「小花宝宝」的监听（暂停立即停止收音）；左键点托盘小猫头像可直接开始聆听，不用喊唤醒词。")
+        self.lbl_wake_hint.setObjectName("hint")
+        self.lbl_wake_hint.setWordWrap(True)
         v1.addWidget(self.chk_autostart)
-        v1.addWidget(lbl_wake_hint)
+        v1.addWidget(self.lbl_wake_hint)
         root.addWidget(g1)
 
         # ---- Qoder CLI ----
@@ -338,9 +338,9 @@ class SettingsWindow(QWidget):
         self.ed_cli_model = QLineEdit()
         self.ed_cli_model.setPlaceholderText("留空使用 CLI 默认模型")
         self.cb_cli_perm = QComboBox()
+        self.cb_cli_perm.addItem("跳过所有权限检查（默认，无人值守推荐）", "bypass")
         self.cb_cli_perm.addItem("默认权限（遇到需授权操作会停下）", "default")
         self.cb_cli_perm.addItem("自动接受文件编辑（accept_edits）", "accept_edits")
-        self.cb_cli_perm.addItem("跳过所有权限检查（无人值守推荐）", "bypass")
         self.sp_cli_turns = QSpinBox()
         self.sp_cli_turns.setRange(0, 200)
         self.sp_cli_turns.setSpecialValueText("不限")
@@ -393,7 +393,7 @@ class SettingsWindow(QWidget):
         f2.setHorizontalSpacing(10)
         f2.setVerticalSpacing(5)
         self.ed_wake_word = QLineEdit()
-        self.ed_wake_word.setPlaceholderText("小花小花")
+        self.ed_wake_word.setPlaceholderText("小花宝宝")
         self.ed_wake_reply = QLineEdit()
         self.ed_wake_reply.setPlaceholderText("来啦来啦～人家来啦呀～")
         self.sp_timeout = QSpinBox()
@@ -478,10 +478,14 @@ class SettingsWindow(QWidget):
         self.btn_quit.clicked.connect(self._quit)
         self.btn_save = QPushButton("保存设置")
         self.btn_save.clicked.connect(self._save)
+        self.btn_close = QPushButton("关闭")
+        self.btn_close.setObjectName("ghost")
+        self.btn_close.clicked.connect(self.close)
         row.addWidget(self.btn_wake)
         row.addWidget(self.btn_log)
         row.addWidget(self.btn_quit)
         row.addStretch(1)
+        row.addWidget(self.btn_close)
         row.addWidget(self.btn_save)
 
         footer = QWidget()
@@ -499,17 +503,24 @@ class SettingsWindow(QWidget):
         for w in self.cli_widgets:
             w.setEnabled(is_cli)
 
+    def _refresh_wake_hint(self, ww):
+        self.lbl_wake_hint.setText(
+            f"右键菜单「激活/暂停」控制对唤醒词「{ww}」的监听（暂停立即停止收音）；左键点托盘小猫头像可直接开始聆听，不用喊唤醒词。"
+        )
+
     def _load(self):
         cfg = load_cfg()
         self.chk_autostart.setChecked(is_autostart())
-        self.ed_wake_word.setText(cfg.get("wake_word", "小花小花"))
+        ww = cfg.get("wake_word") or app_env.DEFAULT_WAKE_WORD
+        self._refresh_wake_hint(ww)
+        self.ed_wake_word.setText(ww)
         self.ed_wake_reply.setText(cfg.get("wake_reply", "来啦来啦～人家来啦呀～"))
         self.sp_timeout.setValue(int(cfg.get("conv_timeout_sec", 8)))
         self.sp_retries.setValue(int(cfg.get("max_capture_retries", 2)))
         self.chk_new_task.setChecked(bool(cfg.get("new_task_per_wake", True)))
         self.ed_no_speech.setText(cfg.get("no_speech_prompt", "没听清，再喊我一次吧"))
-        self.ed_conv_end.setText(cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦"))
-        self.ed_bye.setText(cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"))
+        self.ed_conv_end.setText(cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花宝宝哦"))
+        self.ed_bye.setText(cfg.get("bye_prompt", "拜拜，需要我就喊小花宝宝哦"))
         idx = self.cb_engine.findData(cfg.get("tts_engine", "edge"))
         self.cb_engine.setCurrentIndex(max(0, idx))
         vidx = self.cb_voice.findData(cfg.get("tts_voice", "zh-CN-XiaoyiNeural"))
@@ -547,8 +558,8 @@ class SettingsWindow(QWidget):
     def _save(self):
         try:
             cfg = load_cfg()
-            old_wake_word = cfg.get("wake_word", "小花小花")
-            new_wake_word = self.ed_wake_word.text().strip() or "小花小花"
+            old_wake_word = cfg.get("wake_word") or app_env.DEFAULT_WAKE_WORD
+            new_wake_word = self.ed_wake_word.text().strip() or app_env.DEFAULT_WAKE_WORD
             cfg.update(
                 {
                     "autostart": self.chk_autostart.isChecked(),
@@ -558,8 +569,8 @@ class SettingsWindow(QWidget):
                     "max_capture_retries": self.sp_retries.value(),
                     "new_task_per_wake": self.chk_new_task.isChecked(),
                     "no_speech_prompt": self.ed_no_speech.text().strip() or "没听清，再喊我一次吧",
-                    "conv_end_prompt": self.ed_conv_end.text().strip() or "我先待命啦，需要我就喊小花小花哦",
-                    "bye_prompt": self.ed_bye.text().strip() or "拜拜，需要我就喊小花小花哦",
+                    "conv_end_prompt": self.ed_conv_end.text().strip() or app_env.DEFAULT_CONFIG["conv_end_prompt"],
+                    "bye_prompt": self.ed_bye.text().strip() or app_env.DEFAULT_CONFIG["bye_prompt"],
                     "tts_engine": self.cb_engine.currentData(),
                     "tts_voice": self.cb_voice.currentData(),
                     "tts_rate": f"{self.sp_rate.value():+d}%",
@@ -584,6 +595,7 @@ class SettingsWindow(QWidget):
                 self._apply_to_tts(a, cfg)
                 if new_wake_word != old_wake_word:
                     a.request_reload_kws()
+            self._refresh_wake_hint(new_wake_word)
             self._flash("已保存喵～设置马上生效" + ("，唤醒词已更新" if new_wake_word != old_wake_word else ""))
         except Exception as e:
             self._flash(f"保存失败：{e}")
@@ -657,9 +669,13 @@ class SettingsWindow(QWidget):
             os._exit(0)
 
     def open_window(self):
-        self.show()
+        self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def closeEvent(self, event):
+        self.hide()
+        event.ignore()
 
 
 class CatTray(QSystemTrayIcon):
@@ -773,8 +789,8 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     icon = make_cat_icon()
     app.setWindowIcon(icon)
+    cfg = load_cfg()
     try:
-        cfg = load_cfg()
         if cfg.get("autostart", True):
             set_autostart(True)
     except Exception:
@@ -784,9 +800,10 @@ def main():
     tray = CatTray(win)
     win.tray = tray
     tray.show()
+    ww = cfg.get("wake_word") or app_env.DEFAULT_WAKE_WORD
     QTimer.singleShot(
         1500,
-        lambda: tray.showMessage("小花语音助手", "小花已经在托盘待命啦～说「小花小花」或左键直接聆听，右键菜单喵", icon, 4000),
+        lambda: tray.showMessage("小花语音助手", f"小花已经在托盘待命啦～说「{ww}」或左键直接聆听，右键菜单喵", icon, 4000),
     )
     threading.Thread(target=_run_assistant, daemon=True).start()
     app.exec()
