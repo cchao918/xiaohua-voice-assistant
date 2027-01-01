@@ -4,6 +4,9 @@ import json
 import os
 import queue
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,6 +18,7 @@ import sherpa_onnx as so
 
 SAMPLE_RATE = 16000
 VAD_WINDOW = 512
+IS_WINDOWS = sys.platform == "win32"
 
 
 def make_kws(models_dir, keywords_file):
@@ -108,8 +112,50 @@ def split_sentences(text, max_len=60):
     return out
 
 
+def _linux_play_cmd():
+    if shutil.which("paplay"):
+        return ["paplay"]
+    if shutil.which("pw-play"):
+        return ["pw-play"]
+    if shutil.which("aplay"):
+        return ["aplay", "-q"]
+    return None
+
+
+def play_wav(path, blocking=True):
+    """播放 wav：Windows 用 winsound，Linux 用 paplay/pw-play/aplay，缺失时回退 sounddevice。"""
+    if IS_WINDOWS:
+        import winsound
+
+        flags = winsound.SND_FILENAME | winsound.SND_NODEFAULT
+        flags |= winsound.SND_SYNC if blocking else winsound.SND_ASYNC
+        winsound.PlaySound(path, flags)
+        return
+    cmd = _linux_play_cmd()
+    if cmd:
+        try:
+            if blocking:
+                subprocess.run(cmd + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+            else:
+                subprocess.Popen(cmd + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except Exception:
+            pass
+    import sounddevice as sd
+
+    with wave.open(path, "rb") as w:
+        sr = w.getframerate()
+        raw = w.readframes(w.getnframes())
+    data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    if blocking:
+        sd.play(data, sr)
+        sd.wait()
+    else:
+        sd.play(data, sr)
+
+
 class TTS:
-    """Neural TTS (edge-tts) spoken sentence by sentence, fallback to SAPI. Dedicated worker thread."""
+    """Neural TTS (edge-tts) spoken sentence by sentence, fallback to SAPI (Windows) / espeak-ng (Linux)."""
 
     def __init__(
         self,
@@ -134,6 +180,7 @@ class TTS:
         self._sapi_voice = sapi_voice
         self._sapi_volume = sapi_volume
         self._sapi_rate = sapi_rate
+        self._espeak = None
         self._tmp_wav = os.path.join(tempfile.gettempdir(), "xiaohua_tts.wav")
         self._cache = {}
         self._synth_lock = threading.Lock()
@@ -194,8 +241,6 @@ class TTS:
         threading.Thread(target=_run, daemon=True).start()
 
     def _say_edge(self, text, voice=None, rate=None, pitch=None):
-        import winsound
-
         import miniaudio
 
         mp3 = self._edge_synth(text, voice, rate, pitch)
@@ -207,14 +252,31 @@ class TTS:
             w.setsampwidth(2)
             w.setframerate(24000)
             w.writeframes(d.samples.tobytes())
-        winsound.PlaySound(self._tmp_wav, winsound.SND_FILENAME | winsound.SND_SYNC)
+        play_wav(self._tmp_wav, blocking=True)
 
-    def _worker(self):
+    def _find_espeak(self):
+        for name in ("espeak-ng", "espeak"):
+            exe = shutil.which(name)
+            if exe:
+                return exe
+        return None
+
+    def _say_espeak(self, text):
+        exe = self._espeak
+        if not exe:
+            raise RuntimeError("未安装 espeak-ng")
+        wav = self._tmp_wav + ".offline.wav"
+        subprocess.run(
+            [exe, "-v", "cmn", "-s", "170", "-w", wav, text],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+        )
+        play_wav(wav, blocking=True)
+
+    def _init_sapi(self):
         import comtypes
         import comtypes.client
 
         comtypes.CoInitialize()
-        sapi = None
         try:
             sapi = comtypes.client.CreateObject("SAPI.SpVoice")
             vs = sapi.GetVoices()
@@ -225,8 +287,16 @@ class TTS:
                     break
             sapi.Volume = self._sapi_volume
             sapi.Rate = self._sapi_rate
+            return sapi
         except Exception as e:
             self.log(f"SAPI 初始化失败: {e!r}")
+            return None
+
+    def _worker(self):
+        sapi = self._init_sapi() if IS_WINDOWS else None
+        self._espeak = None if IS_WINDOWS else self._find_espeak()
+        if not IS_WINDOWS and not self._espeak and self.engine != "edge":
+            self.log("未找到离线语音引擎 espeak-ng，请安装或改用 edge 引擎")
         while True:
             item = self.q.get()
             if item is None:
@@ -240,7 +310,7 @@ class TTS:
                             self._edge_try(sent, voice, rate, pitch)
                             continue
                         except Exception as e:
-                            self.log(f"edge-tts 播放失败，回退 SAPI: {e!r}")
+                            self.log(f"edge-tts 播放失败，回退离线语音: {e!r}")
                             fixed = re.sub(r"[^\u4e00-\u9fff\w，。！？、；：\s.%+\-]", "", sent).strip()
                             if fixed and fixed != sent:
                                 try:
@@ -250,6 +320,8 @@ class TTS:
                                     pass
                     if sapi is not None:
                         sapi.Speak(sent)
+                    elif self._espeak:
+                        self._say_espeak(sent)
                 except Exception as e:
                     self.log(f"TTS 播放失败: {e!r}")
             time.sleep(0.15)

@@ -15,6 +15,7 @@ sys.path.insert(0, BASE)
 
 import app_env
 import voice_io as vio
+from qoder_cli import QoderCli
 from qoder_ui import (
     QoderUI,
     SessionTailer,
@@ -102,10 +103,8 @@ class VoiceAssistant:
 
     def play_ding(self, times=1):
         try:
-            import winsound
-
             path = self.ding_path if times <= 1 else self.ding2_path
-            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            vio.play_wav(path, blocking=False)
         except Exception:
             pass
 
@@ -119,20 +118,53 @@ class VoiceAssistant:
             pass
 
     # ---------------- Qoder side ----------------
+    def backend_name(self):
+        return (self.cfg.get("backend") or "desktop").strip().lower()
+
     def qoder_worker(self):
-        ui = QoderUI(self.cfg["qoder_window_title"], log=self.log)
+        ui = None
+        cli = None
+        self.log("Qoder 交互方式:", "CLI" if self.backend_name() == "cli" else "桌面端")
         while True:
             text, new_task = self.pending_q.get()
             try:
-                self._handle_command(ui, text, new_task)
+                if self.backend_name() == "cli":
+                    if cli is None:
+                        cli = QoderCli(self.cfg, log=self.log)
+                    self._handle_cli_command(cli, text, new_task)
+                else:
+                    if ui is None:
+                        ui = QoderUI(self.cfg["qoder_window_title"], log=self.log)
+                    self._handle_command(ui, text, new_task)
             except Exception as e:
                 self.log("处理指令异常:", repr(e))
+            finally:
+                self.conv_ready.set()
+
+    def _handle_cli_command(self, cli, text, new_task=False):
+        cfg = self.cfg
+        if new_task:
+            cli.reset_session()
+        self.log("CLI 发送:", text)
+        res = cli.ask(text, log=self.log)
+        if not res.get("ok"):
+            self.log("CLI 失败:", res.get("error"))
+            self.tts.say(res.get("error") or "命令行没回复，请检查一下 Qoder CLI")
+            return
+        reply = res.get("reply") or ""
+        if res.get("used_action"):
+            self.log("CLI 办事回复(精简朗读):", reply[:120].replace("\n", " "))
+            max_task = int(cfg.get("max_task_speak_chars", 300))
+            speech = vio.llm_condense_task_speech(reply, cfg, self.log, max_task)
+            if not speech:
+                speech = condense_task_speech(reply, max_task)
+        else:
+            self.log("CLI 收到回复:", reply[:120].replace("\n", " "))
+            speech = clean_for_speech(reply, cfg.get("max_speak_chars", 1500))
+        self.tts.say(speech, wait=True)
 
     def _handle_command(self, ui, text, new_task=False):
-        try:
-            self._handle_command_inner(ui, text, new_task)
-        finally:
-            self.conv_ready.set()
+        self._handle_command_inner(ui, text, new_task)
 
     def _handle_command_inner(self, ui, text, new_task=False):
         cfg = self.cfg

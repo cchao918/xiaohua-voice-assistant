@@ -1,14 +1,28 @@
-"""路径与配置管理：源码运行与 PyInstaller 打包后的 exe 运行统一使用。"""
+"""路径与配置管理：源码运行与打包后的程序运行统一使用。"""
 import json
 import os
 import sys
 
+IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
 RES_DIR = getattr(sys, "_MEIPASS", APP_DIR) if FROZEN else APP_DIR
 
-CONFIG_PATH = os.path.join(APP_DIR, "config.json")
-LOG_PATH = os.path.join(APP_DIR, "xiaohua.log")
+if IS_WINDOWS:
+    CONFIG_DIR = APP_DIR
+    LOG_DIR = APP_DIR
+else:
+    CONFIG_DIR = os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "xiaohua-voice-assistant"
+    )
+    LOG_DIR = os.path.join(
+        os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "xiaohua-voice-assistant"
+    )
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    os.makedirs(LOG_DIR, exist_ok=True)
+
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+LOG_PATH = os.path.join(LOG_DIR, "xiaohua.log")
 
 DEFAULT_CONFIG = {
     "models_dir": "models",
@@ -26,6 +40,15 @@ DEFAULT_CONFIG = {
     "max_task_speak_chars": 300,
     "qoder_window_title": "Qoder CN",
     "projects_dir": "",
+    "backend": "desktop",
+    "cli_command": "",
+    "cli_cwd": "",
+    "cli_model": "",
+    "cli_permission_mode": "default",
+    "cli_max_turns": 0,
+    "cli_allowed_tools": "",
+    "cli_disallowed_tools": "",
+    "cli_extra_args": "",
     "wake_reply": "来啦来啦～人家来啦呀～",
     "wake_reply_rate": "-25%",
     "wake_reply_pitch": "+38Hz",
@@ -52,7 +75,9 @@ def res_path(p):
 
 
 def user_path(p):
-    return p if os.path.isabs(p) else os.path.join(APP_DIR, p)
+    if os.path.isabs(p):
+        return p
+    return os.path.join(LOG_DIR, p)
 
 
 def load_config():
@@ -67,9 +92,13 @@ def load_config():
             pass
     if not cfg.get("projects_dir"):
         cfg["projects_dir"] = os.path.join(os.path.expanduser("~"), ".qoder-cn", "projects")
+    env_backend = (os.environ.get("XIAOHUA_BACKEND") or "").strip().lower()
+    if env_backend:
+        cfg["backend"] = env_backend
     return cfg
 
 
 def save_config(cfg):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)

@@ -1,11 +1,16 @@
 """小花语音助手 · 托盘与设置界面。左键唤醒，右键打开设置。"""
-import ctypes
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import threading
 import time
-import winreg
+
+IS_WINDOWS = sys.platform == "win32"
+if IS_WINDOWS:
+    import ctypes
+    import winreg
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -19,6 +24,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -26,6 +32,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -34,6 +41,12 @@ from PySide6.QtWidgets import (
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "XiaohuaVoiceAssistant"
+LINUX_AUTOSTART = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "autostart",
+    "xiaohua-voice-assistant.desktop",
+)
+LOCK_FH = None
 CFG_PATH = app_env.CONFIG_PATH
 LOG_PATH = app_env.LOG_PATH
 
@@ -57,32 +70,87 @@ def save_cfg(cfg):
     app_env.save_config(cfg)
 
 
+def icon_path():
+    if IS_WINDOWS:
+        return os.path.join(BASE, "assets", "xiaohua.ico")
+    if app_env.FROZEN:
+        installed = "/usr/share/icons/hicolor/256x256/apps/xiaohua-voice-assistant.png"
+        if os.path.exists(installed):
+            return installed
+    for p in (os.path.join(BASE, "assets", "xiaohua.png"), os.path.join(app_env.RES_DIR, "assets", "xiaohua.png")):
+        if os.path.exists(p):
+            return p
+    return ""
+
+
 def autostart_cmd():
+    if IS_WINDOWS:
+        if app_env.FROZEN:
+            return f'"{sys.executable}"'
+        pyw = os.path.join(BASE, ".venv", "Scripts", "pythonw.exe")
+        script = os.path.join(BASE, "xiaohua_tray.py")
+        return f'"{pyw}" "{script}"'
     if app_env.FROZEN:
         return f'"{sys.executable}"'
-    pyw = os.path.join(BASE, ".venv", "Scripts", "pythonw.exe")
-    script = os.path.join(BASE, "xiaohua_tray.py")
-    return f'"{pyw}" "{script}"'
+    launcher = os.path.join(BASE, "start_xiaohua.sh")
+    if os.path.exists(launcher):
+        return f'"{launcher}"'
+    return f'"{os.path.join(BASE, ".venv", "bin", "python")}" "{os.path.join(BASE, "xiaohua_tray.py")}"'
 
 
 def set_autostart(enable):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        if enable:
-            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_cmd())
-        else:
-            try:
-                winreg.DeleteValue(k, APP_NAME)
-            except FileNotFoundError:
-                pass
+    if IS_WINDOWS:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if enable:
+                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_cmd())
+            else:
+                try:
+                    winreg.DeleteValue(k, APP_NAME)
+                except FileNotFoundError:
+                    pass
+        return
+    if enable:
+        os.makedirs(os.path.dirname(LINUX_AUTOSTART), exist_ok=True)
+        icon = icon_path()
+        lines = [
+            "[Desktop Entry]",
+            "Type=Application",
+            "Name=小花语音助手",
+            "Comment=语音唤醒并对话 Qoder CN",
+            f"Exec={autostart_cmd()}",
+        ]
+        if icon:
+            lines.append(f"Icon={icon}")
+        lines += [
+            "Terminal=false",
+            "X-GNOME-Autostart-enabled=true",
+            "Hidden=false",
+        ]
+        with open(LINUX_AUTOSTART, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    else:
+        try:
+            os.remove(LINUX_AUTOSTART)
+        except FileNotFoundError:
+            pass
 
 
 def is_autostart():
+    if IS_WINDOWS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as k:
+                v, _ = winreg.QueryValueEx(k, APP_NAME)
+                return v == autostart_cmd()
+        except OSError:
+            return False
+    if not os.path.exists(LINUX_AUTOSTART):
+        return False
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as k:
-            v, _ = winreg.QueryValueEx(k, APP_NAME)
-            return v == autostart_cmd()
+        with open(LINUX_AUTOSTART, "r", encoding="utf-8") as f:
+            content = f.read()
     except OSError:
         return False
+    return "Hidden=true" not in content
 
 
 def _draw_cat(p, s):
@@ -166,8 +234,9 @@ def make_cat_icon():
 
 
 STYLE = """
-* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13px; color: #4A3B36; }
+* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", sans-serif; font-size: 13px; color: #4A3B36; }
 QWidget#root { background: #FFF6F0; }
+QScrollArea { background: #FFF6F0; border: none; }
 QGroupBox { background: #FFFFFF; border: 1px solid #F3D9C9; border-radius: 12px;
             margin-top: 12px; padding: 12px 12px 4px 12px; font-weight: bold; color: #E8758A; }
 QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; }
@@ -207,13 +276,28 @@ class SettingsWindow(QWidget):
         self.setWindowTitle("小花语音助手 · 设置")
         self.setObjectName("root")
         self.setStyleSheet(STYLE)
-        self.setFixedWidth(580)
+        self.setFixedWidth(600)
         self.tray = None
         self._build()
         self._load()
+        scr = QApplication.primaryScreen()
+        avail_h = scr.availableGeometry().height() if scr is not None else 900
+        self.resize(600, min(860, max(520, avail_h - 120)))
 
     def _build(self):
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        inner.setObjectName("root")
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+
+        root = QVBoxLayout(inner)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(6)
 
@@ -236,6 +320,70 @@ class SettingsWindow(QWidget):
         v1.addWidget(self.chk_autostart)
         v1.addWidget(lbl_wake_hint)
         root.addWidget(g1)
+
+        # ---- Qoder CLI ----
+        gcli = QGroupBox("Qoder CLI（命令行交互）")
+        fcli = QFormLayout(gcli)
+        fcli.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        fcli.setHorizontalSpacing(10)
+        fcli.setVerticalSpacing(5)
+        self.cb_backend = QComboBox()
+        self.cb_backend.addItem("Qoder 桌面端（自动注入窗口）", "desktop")
+        self.cb_backend.addItem("Qoder CLI（命令行 print 模式）", "cli")
+        self.ed_cli_command = QLineEdit()
+        self.ed_cli_command.setPlaceholderText("留空自动检测（qodercn / qoderclicn / qoder）")
+        self.ed_cli_cwd = QLineEdit()
+        self.ed_cli_cwd.setPlaceholderText("留空使用用户主目录")
+        self.ed_cli_model = QLineEdit()
+        self.ed_cli_model.setPlaceholderText("留空使用 CLI 默认模型")
+        self.cb_cli_perm = QComboBox()
+        self.cb_cli_perm.addItem("默认权限（遇到需授权操作会停下）", "default")
+        self.cb_cli_perm.addItem("自动接受文件编辑（accept_edits）", "accept_edits")
+        self.cb_cli_perm.addItem("跳过所有权限检查（无人值守推荐）", "bypass")
+        self.sp_cli_turns = QSpinBox()
+        self.sp_cli_turns.setRange(0, 200)
+        self.sp_cli_turns.setSpecialValueText("不限")
+        self.sp_cli_turns.setSuffix(" 轮")
+        self.ed_cli_allowed = QLineEdit()
+        self.ed_cli_allowed.setPlaceholderText("如 Read,Write,Bash（留空不限制）")
+        self.ed_cli_disallowed = QLineEdit()
+        self.ed_cli_disallowed.setPlaceholderText("如 Bash（留空不禁止）")
+        self.ed_cli_extra = QLineEdit()
+        self.ed_cli_extra.setPlaceholderText("其他 CLI 参数，如 --reasoning-effort high")
+        self.btn_test_cli = QPushButton("检测 CLI")
+        self.btn_test_cli.setObjectName("ghost")
+        self.btn_test_cli.setFixedHeight(28)
+        self.btn_test_cli.clicked.connect(self._test_cli)
+        row_cli_test = QHBoxLayout()
+        row_cli_test.addWidget(self.btn_test_cli)
+        row_cli_test.addStretch(1)
+        lbl_cli_hint = QLabel("首次使用请先在终端运行 qodercn login 登录；命令行模式会直接复用本机 CLI 配置。")
+        lbl_cli_hint.setObjectName("hint")
+        lbl_cli_hint.setWordWrap(True)
+        fcli.addRow("交互方式：", self.cb_backend)
+        fcli.addRow("CLI 路径：", self.ed_cli_command)
+        fcli.addRow("工作目录：", self.ed_cli_cwd)
+        fcli.addRow("模型：", self.ed_cli_model)
+        fcli.addRow("权限模式：", self.cb_cli_perm)
+        fcli.addRow("最大轮数：", self.sp_cli_turns)
+        fcli.addRow("允许工具：", self.ed_cli_allowed)
+        fcli.addRow("禁止工具：", self.ed_cli_disallowed)
+        fcli.addRow("额外参数：", self.ed_cli_extra)
+        fcli.addRow("", row_cli_test)
+        fcli.addRow("", lbl_cli_hint)
+        self.cli_widgets = [
+            self.ed_cli_command,
+            self.ed_cli_cwd,
+            self.ed_cli_model,
+            self.cb_cli_perm,
+            self.sp_cli_turns,
+            self.ed_cli_allowed,
+            self.ed_cli_disallowed,
+            self.ed_cli_extra,
+            self.btn_test_cli,
+        ]
+        self.cb_backend.currentIndexChanged.connect(self._update_backend_state)
+        root.addWidget(gcli)
 
         # ---- 唤醒与对话 ----
         g2 = QGroupBox("唤醒与对话")
@@ -331,11 +479,21 @@ class SettingsWindow(QWidget):
         row.addWidget(self.btn_quit)
         row.addStretch(1)
         row.addWidget(self.btn_save)
-        root.addLayout(row)
 
+        footer = QWidget()
+        fl = QVBoxLayout(footer)
+        fl.setContentsMargins(16, 8, 16, 12)
+        fl.setSpacing(6)
+        fl.addLayout(row)
         self.lbl_status = QLabel("")
         self.lbl_status.setObjectName("status")
-        root.addWidget(self.lbl_status)
+        fl.addWidget(self.lbl_status)
+        outer.addWidget(footer)
+
+    def _update_backend_state(self):
+        is_cli = self.cb_backend.currentData() == "cli"
+        for w in self.cli_widgets:
+            w.setEnabled(is_cli)
 
     def _load(self):
         cfg = load_cfg()
@@ -354,6 +512,21 @@ class SettingsWindow(QWidget):
         self.sp_rate.setValue(_parse_rate(cfg.get("tts_rate", "+8%")))
         self.sp_pitch.setValue(_parse_pitch(cfg.get("tts_pitch", "+15Hz")))
         self.sp_maxchars.setValue(int(cfg.get("max_speak_chars", 1500)))
+        bidx = self.cb_backend.findData(cfg.get("backend", "desktop"))
+        self.cb_backend.setCurrentIndex(max(0, bidx))
+        self.ed_cli_command.setText(cfg.get("cli_command", ""))
+        self.ed_cli_cwd.setText(cfg.get("cli_cwd", ""))
+        self.ed_cli_model.setText(cfg.get("cli_model", ""))
+        pidx = self.cb_cli_perm.findData(cfg.get("cli_permission_mode", "default"))
+        self.cb_cli_perm.setCurrentIndex(max(0, pidx))
+        try:
+            self.sp_cli_turns.setValue(int(cfg.get("cli_max_turns", 0) or 0))
+        except (TypeError, ValueError):
+            self.sp_cli_turns.setValue(0)
+        self.ed_cli_allowed.setText(cfg.get("cli_allowed_tools", ""))
+        self.ed_cli_disallowed.setText(cfg.get("cli_disallowed_tools", ""))
+        self.ed_cli_extra.setText(cfg.get("cli_extra_args", ""))
+        self._update_backend_state()
 
     def _flash(self, msg):
         self.lbl_status.setText(msg)
@@ -384,6 +557,15 @@ class SettingsWindow(QWidget):
                     "tts_rate": f"{self.sp_rate.value():+d}%",
                     "tts_pitch": f"{self.sp_pitch.value():+d}Hz",
                     "max_speak_chars": self.sp_maxchars.value(),
+                    "backend": self.cb_backend.currentData(),
+                    "cli_command": self.ed_cli_command.text().strip(),
+                    "cli_cwd": self.ed_cli_cwd.text().strip(),
+                    "cli_model": self.ed_cli_model.text().strip(),
+                    "cli_permission_mode": self.cb_cli_perm.currentData(),
+                    "cli_max_turns": self.sp_cli_turns.value(),
+                    "cli_allowed_tools": self.ed_cli_allowed.text().strip(),
+                    "cli_disallowed_tools": self.ed_cli_disallowed.text().strip(),
+                    "cli_extra_args": self.ed_cli_extra.text().strip(),
                 }
             )
             save_cfg(cfg)
@@ -418,6 +600,26 @@ class SettingsWindow(QWidget):
         except Exception as e:
             self._flash(f"试听失败：{e}")
 
+    def _test_cli(self):
+        from qoder_cli import cli_version, find_cli
+
+        cfg = load_cfg()
+        cfg.update(
+            {
+                "cli_command": self.ed_cli_command.text().strip(),
+                "cli_cwd": self.ed_cli_cwd.text().strip(),
+            }
+        )
+        exe = find_cli(cfg)
+        if not exe:
+            self._flash("没找到 Qoder CLI，请先安装 qodercn 或填写路径")
+            return
+        ok, msg = cli_version(cfg)
+        if ok:
+            self._flash(f"CLI 可用：{os.path.basename(exe)} {msg}")
+        else:
+            self._flash(f"CLI 检测失败：{msg}")
+
     def _wake_now(self):
         a = ASSIST.get("a")
         if a is None:
@@ -428,7 +630,10 @@ class SettingsWindow(QWidget):
 
     def _open_log(self):
         if os.path.exists(LOG_PATH):
-            os.startfile(LOG_PATH)
+            if IS_WINDOWS:
+                os.startfile(LOG_PATH)
+            else:
+                subprocess.Popen(["xdg-open", LOG_PATH], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             self._flash("还没有日志文件喵")
 
@@ -478,11 +683,38 @@ def _run_assistant():
             f.write(time.strftime("[%H:%M:%S] ") + "托盘启动语音助手失败:\n" + traceback.format_exc() + "\n")
 
 
+def acquire_single_instance():
+    global LOCK_FH
+    if IS_WINDOWS:
+        k32 = ctypes.windll.kernel32
+        k32.CreateMutexW(None, False, "Local\\XiaohuaVoiceAssistantTray")
+        return k32.GetLastError() != 183
+    import fcntl
+
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "xiaohua-voice-assistant.lock")
+    fh = open(path, "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return False
+    fh.write(str(os.getpid()))
+    fh.flush()
+    LOCK_FH = fh
+    return True
+
+
 def main():
-    k32 = ctypes.windll.kernel32
-    k32.CreateMutexW(None, False, "Local\\XiaohuaVoiceAssistantTray")
-    if k32.GetLastError() == 183:
+    if "--cli" in sys.argv:
+        os.environ["XIAOHUA_BACKEND"] = "cli"
+    if "--backend" in sys.argv:
+        i = sys.argv.index("--backend")
+        if i + 1 < len(sys.argv):
+            os.environ["XIAOHUA_BACKEND"] = sys.argv[i + 1]
+    if not acquire_single_instance():
         return
+    if not IS_WINDOWS and os.environ.get("QT_QPA_PLATFORM", "").startswith("dxcb"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     icon = make_cat_icon()

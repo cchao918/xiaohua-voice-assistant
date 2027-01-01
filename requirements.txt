@@ -3,6 +3,6 @@ sounddevice
 numpy
 edge-tts>=7.0
 miniaudio
-comtypes
+comtypes; sys_platform == "win32"
 PySide6-Essentials
-pyinstaller
+pyinstaller; sys_platform == "win32"
