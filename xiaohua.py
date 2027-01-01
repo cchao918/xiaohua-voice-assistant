@@ -1,0 +1,363 @@
+"""小花语音助手: 唤醒词「小花小花」-> 录音转写 -> 注入 Qoder 桌面端 -> 朗读回复."""
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+import numpy as np
+import sherpa_onnx as so
+import sounddevice as sd
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+import app_env
+import voice_io as vio
+from qoder_ui import (
+    QoderUI,
+    SessionTailer,
+    clean_for_speech,
+    condense_task_speech,
+    entry_is_action,
+    extract_reply,
+    find_user_message,
+    norm_text,
+)
+
+EXIT_PHRASES = {"关闭语音助手", "退出语音助手", "退出小花", "关闭小花", "关机吧小花"}
+BYE_PHRASES = {"拜拜", "再见", "不聊了", "先这样", "晚安", "拜拜啦", "再见啦"}
+
+
+class VoiceAssistant:
+    def __init__(self):
+        self.cfg = app_env.load_config()
+        self.log_path = app_env.user_path(self.cfg.get("log_file", "xiaohua.log"))
+        self.log("加载模型中...")
+        m = app_env.res_path(self.cfg["models_dir"])
+        self.kws = vio.make_kws(m, app_env.res_path(self.cfg["keywords_file"]))
+        self.vad_cfg = vio.make_vad_config(m)
+        self.asr = vio.make_asr(m)
+        self.tts = vio.TTS(
+            engine=self.cfg.get("tts_engine", "edge"),
+            voice=self.cfg.get("tts_voice", "zh-CN-XiaoyiNeural"),
+            rate=self.cfg.get("tts_rate", "+8%"),
+            pitch=self.cfg.get("tts_pitch", "+15Hz"),
+            volume=self.cfg.get("tts_volume", "+0%"),
+            sapi_voice=self.cfg.get("tts_sapi_voice", "Huihui"),
+            sapi_volume=self.cfg.get("tts_sapi_volume", 85),
+            sapi_rate=self.cfg.get("tts_sapi_rate", 0),
+            log=self.log,
+        )
+        self.pending_q = queue.Queue()
+        self.conv_ready = threading.Event()
+        self.wake_requested = threading.Event()
+        self.ding_path, self.ding2_path = self._make_ding()
+        self.tts.prewarm(
+            [self.cfg.get("wake_reply", "来啦来啦～人家来啦呀～")],
+            rate=self.cfg.get("wake_reply_rate", "-25%"),
+            pitch=self.cfg.get("wake_reply_pitch", "+38Hz"),
+        )
+        self.tts.prewarm(
+            [
+                self.cfg.get("no_speech_prompt", "没听清，再喊我一次吧"),
+                self.cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦"),
+                self.cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"),
+                "好的，语音助手已关闭",
+                "小花语音助手已启动",
+            ]
+        )
+        self.log("模型加载完成")
+        threading.Thread(target=self.qoder_worker, daemon=True).start()
+
+    def request_wake(self):
+        """托盘左键触发唤醒。"""
+        self.wake_requested.set()
+
+    def _make_ding(self):
+        import tempfile
+        import wave
+
+        sr = 24000
+
+        def tone(dur=0.14):
+            t = np.arange(int(sr * dur), dtype=np.float32) / sr
+            return 0.35 * np.sin(2 * np.pi * 1046.5 * t) * np.exp(-t * 18)
+
+        pause = np.zeros(int(sr * 0.07), dtype=np.float32)
+        one = tone()
+        two = np.concatenate([one, pause, tone()])
+        paths = []
+        for name, arr in (("xiaohua_ding.wav", one), ("xiaohua_ding2.wav", two)):
+            path = os.path.join(tempfile.gettempdir(), name)
+            pcm = np.clip(arr * 32767, -32768, 32767).astype("<i2")
+            with wave.open(path, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(sr)
+                w.writeframes(pcm.tobytes())
+            paths.append(path)
+        return paths[0], paths[1]
+
+    def play_ding(self, times=1):
+        try:
+            import winsound
+
+            path = self.ding_path if times <= 1 else self.ding2_path
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except Exception:
+            pass
+
+    def log(self, *args):
+        msg = time.strftime("[%H:%M:%S] ") + " ".join(str(a) for a in args)
+        print(msg, flush=True)
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+        except OSError:
+            pass
+
+    # ---------------- Qoder side ----------------
+    def qoder_worker(self):
+        ui = QoderUI(self.cfg["qoder_window_title"], log=self.log)
+        while True:
+            text, new_task = self.pending_q.get()
+            try:
+                self._handle_command(ui, text, new_task)
+            except Exception as e:
+                self.log("处理指令异常:", repr(e))
+
+    def _handle_command(self, ui, text, new_task=False):
+        try:
+            self._handle_command_inner(ui, text, new_task)
+        finally:
+            self.conv_ready.set()
+
+    def _handle_command_inner(self, ui, text, new_task=False):
+        cfg = self.cfg
+        t_send = time.time()
+        if new_task:
+            created = ui.new_task()
+            self.log("新开任务:", created)
+            if not created:
+                ui.activate()
+            t_send = time.time()
+        ok, reason = ui.inject(text, wait_idle_sec=cfg.get("busy_wait_sec", 240), log=self.log)
+        self.log(f"注入结果: ok={ok} reason={reason}")
+        if reason == "draft":
+            self.tts.say(cfg.get("draft_prompt", "输入框里有字，先不发送"))
+            return
+        if not ok:
+            self.tts.say("消息没发出去，请检查一下 Qoder 窗口")
+            return
+        path = None
+        for _ in range(25):
+            path = find_user_message(cfg["projects_dir"], text, t_send)
+            if path:
+                break
+            time.sleep(0.3)
+        if not path:
+            self.log("未在会话记录中找到刚发的消息，尝试点击发送按钮")
+            if ui.submit_via_button():
+                t_send2 = time.time()
+                for _ in range(25):
+                    path = find_user_message(cfg["projects_dir"], text, t_send2)
+                    if path:
+                        break
+                    time.sleep(0.3)
+        if not path:
+            self.log("发送确认失败")
+            self.tts.say("消息好像没发出去，请看看 Qoder 窗口")
+            return
+        self.log("已发送到会话:", os.path.basename(path))
+        tailer = SessionTailer(path)
+        deadline = time.time() + cfg.get("reply_timeout_sec", 900)
+        used_action = False
+        while time.time() < deadline:
+            time.sleep(0.4)
+            for entry in tailer.poll():
+                if entry_is_action(entry):
+                    used_action = True
+                reply = extract_reply(entry)
+                if reply:
+                    if used_action:
+                        self.log("办事回复(精简朗读):", reply[:120].replace("\n", " "))
+                        max_task = int(cfg.get("max_task_speak_chars", 300))
+                        speech = vio.llm_condense_task_speech(reply, cfg, self.log, max_task)
+                        if not speech:
+                            speech = condense_task_speech(reply, max_task)
+                    else:
+                        self.log("收到回复:", reply[:120].replace("\n", " "))
+                        speech = clean_for_speech(reply, cfg.get("max_speak_chars", 1500))
+                    self.tts.say(speech, wait=True)
+                    return
+        self.log("等待回复超时")
+        self.tts.say("等了好久还没回复，我先不念啦")
+
+    # ---------------- Voice side ----------------
+    def capture_command(self, st, vad, wait_speech_sec=8, retry_cue=False, speak=None, speak_rate=None, speak_pitch=None):
+        """Listen for one command (optional speech cue, ding, then listen immediately).
+        Returns None on timeout/abort, '' on empty, else recognized text."""
+        if speak:
+            self.tts.say(speak, rate=speak_rate, pitch=speak_pitch)
+            t_s = time.time()
+            while not self.tts.speaking and time.time() - t_s < 1.0:
+                st.read(1600)
+            while self.tts.speaking:
+                st.read(1600)
+            time.sleep(0.05)
+        self.play_ding(2 if retry_cue else 1)
+        vad.reset()
+        buf = np.zeros(0, dtype=np.float32)
+        segs = []
+        started = False
+        t0 = time.time()
+        last_speech = t0
+        max_pk = 0.0
+        while True:
+            data, _ = st.read(1600)
+            chunk = data.reshape(-1).astype(np.float32)
+            if self.tts.speaking:
+                return None
+            pk = float(np.abs(chunk).max())
+            if pk > max_pk:
+                max_pk = pk
+            g = min(max(0.5 / max(pk, 1e-4), 1.0), 16.0)
+            chunk = chunk * g
+            buf = np.concatenate([buf, chunk])
+            buf = vio.vad_feed(vad, buf)
+            if vad.is_speech_detected():
+                started = True
+                last_speech = time.time()
+            new = vio.vad_drain_segments(vad)
+            if new:
+                segs.extend(new)
+            now = time.time()
+            if segs and not vad.is_speech_detected():
+                break
+            if not started and now - t0 > wait_speech_sec:
+                self.log(f"收音超时: 没检测到说话 peak={max_pk:.3f}")
+                return None
+            if started and now - last_speech > 4:
+                vad.flush()
+                segs.extend(vio.vad_drain_segments(vad))
+                break
+            if now - t0 > 20:
+                vad.flush()
+                segs.extend(vio.vad_drain_segments(vad))
+                break
+        if not segs:
+            self.log(f"收音为空 peak={max_pk:.3f}")
+            return ""
+        audio = np.concatenate(segs)
+        if len(audio) < int(0.25 * vio.SAMPLE_RATE):
+            self.log(f"语音过短 len={len(audio)} peak={max_pk:.3f}")
+            return ""
+        return vio.transcribe(self.asr, audio)
+
+    def converse(self, st, vad):
+        """一次唤醒后的连续对话：没听清自动重听；告别、重试耗尽或静默超时才结束。"""
+        cfg = self.cfg
+        first = True
+        max_retry = int(cfg.get("max_capture_retries", 2))
+        retries = 0
+        while True:
+            self.conv_ready.clear()
+            text = self.capture_command(
+                st,
+                vad,
+                wait_speech_sec=7 if first else cfg.get("conv_timeout_sec", 8),
+                retry_cue=retries > 0,
+                speak=cfg.get("wake_reply", "来啦来啦～人家来啦呀～") if (first and retries == 0) else None,
+                speak_rate=cfg.get("wake_reply_rate", "-25%"),
+                speak_pitch=cfg.get("wake_reply_pitch", "+38Hz"),
+            )
+            if text is None and self.tts.speaking:
+                return
+            if text is None or not norm_text(text):
+                if retries < max_retry:
+                    retries += 1
+                    self.log(f"没听清，自动重试 {retries}/{max_retry}")
+                    continue
+                self.tts.say(
+                    cfg.get("no_speech_prompt", "没听清，再喊我一次吧")
+                    if first
+                    else cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花小花哦")
+                )
+                return
+            retries = 0
+            self.log("语音识别:", text)
+            nt = norm_text(text)
+            if nt in EXIT_PHRASES:
+                self.tts.say("好的，语音助手已关闭", wait=True)
+                os._exit(0)
+            if nt in BYE_PHRASES:
+                self.tts.say(cfg.get("bye_prompt", "拜拜，需要我就喊小花小花哦"), wait=True)
+                return
+            is_first = first and bool(cfg.get("new_task_per_wake", True))
+            first = False
+            self.pending_q.put((text, is_first))
+            while not self.conv_ready.wait(0.05):
+                st.read(1600)
+            while self.tts.speaking:
+                st.read(1600)
+            time.sleep(0.15)
+
+    def run(self):
+        cfg = self.cfg
+        self.tts.say("小花语音助手已启动")
+        time.sleep(0.1)
+        while self.tts.speaking:
+            time.sleep(0.05)
+        vad = so.VoiceActivityDetector(self.vad_cfg, buffer_size_in_seconds=20)
+        while True:
+            try:
+                with sd.InputStream(
+                    device=cfg.get("input_device"),
+                    samplerate=vio.SAMPLE_RATE,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=1600,
+                ) as st:
+                    kws_stream = self.kws.create_stream()
+                    self.log("麦克风已打开，等待唤醒词「小花小花」")
+                    while True:
+                        if self.wake_requested.is_set():
+                            self.wake_requested.clear()
+                            self.log("托盘唤醒: 小花")
+                            self.kws.reset_stream(kws_stream)
+                            self.converse(st, vad)
+                            self.kws.reset_stream(kws_stream)
+                            continue
+                        data, _ = st.read(1600)
+                        chunk = data.reshape(-1).astype(np.float32)
+                        if self.tts.speaking:
+                            self.kws.reset_stream(kws_stream)
+                            continue
+                        pk = float(np.abs(chunk).max())
+                        g = min(max(0.5 / max(pk, 1e-4), 1.0), 8.0)
+                        kws_stream.accept_waveform(vio.SAMPLE_RATE, chunk * g)
+                        while self.kws.is_ready(kws_stream):
+                            self.kws.decode_stream(kws_stream)
+                        res = self.kws.get_result(kws_stream)
+                        if not (res and res.strip()):
+                            continue
+                        self.log("检测到唤醒词:", res.strip())
+                        self.kws.reset_stream(kws_stream)
+                        self.converse(st, vad)
+                        self.kws.reset_stream(kws_stream)
+            except Exception as e:
+                self.log("音频流异常，2秒后重试:", repr(e))
+                time.sleep(2)
+
+
+if __name__ == "__main__":
+    try:
+        VoiceAssistant().run()
+    except Exception:
+        import traceback
+
+        with open(app_env.LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("[%H:%M:%S] ") + "启动失败:\n" + traceback.format_exc() + "\n")
+        raise

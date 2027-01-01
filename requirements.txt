@@ -1,0 +1,8 @@
+sherpa-onnx>=2.0
+sounddevice
+numpy
+edge-tts>=7.0
+miniaudio
+comtypes
+PySide6-Essentials
+pyinstaller

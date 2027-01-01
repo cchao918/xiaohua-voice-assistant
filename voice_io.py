@@ -1,0 +1,306 @@
+"""Voice engines: wake word (sherpa-onnx KWS), VAD, ASR (SenseVoice), TTS (edge-tts / SAPI)."""
+import asyncio
+import json
+import os
+import queue
+import re
+import tempfile
+import threading
+import time
+import urllib.request
+import wave
+
+import numpy as np
+import sherpa_onnx as so
+
+SAMPLE_RATE = 16000
+VAD_WINDOW = 512
+
+
+def make_kws(models_dir, keywords_file):
+    k = os.path.join(models_dir, "kws")
+    return so.KeywordSpotter(
+        tokens=os.path.join(k, "tokens.txt"),
+        encoder=os.path.join(k, "encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx"),
+        decoder=os.path.join(k, "decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx"),
+        joiner=os.path.join(k, "joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx"),
+        keywords_file=keywords_file,
+        num_threads=2,
+        sample_rate=SAMPLE_RATE,
+        feature_dim=80,
+        max_active_paths=4,
+        keywords_score=1.0,
+        keywords_threshold=0.25,
+    )
+
+
+def make_vad_config(models_dir, min_silence=0.5):
+    cfg = so.VadModelConfig()
+    cfg.silero_vad = so.SileroVadModelConfig(
+        model=os.path.join(models_dir, "silero_vad.onnx"),
+        threshold=0.5,
+        min_silence_duration=min_silence,
+        min_speech_duration=0.25,
+        window_size=VAD_WINDOW,
+    )
+    cfg.sample_rate = SAMPLE_RATE
+    cfg.num_threads = 1
+    cfg.debug = False
+    return cfg
+
+
+def make_asr(models_dir):
+    sv = os.path.join(models_dir, "sense-voice")
+    return so.OfflineRecognizer.from_sense_voice(
+        model=os.path.join(sv, "model.int8.onnx"),
+        tokens=os.path.join(sv, "tokens.txt"),
+        num_threads=4,
+        use_itn=True,
+        language="zh",
+    )
+
+
+def transcribe(asr, audio):
+    st = asr.create_stream()
+    st.accept_waveform(SAMPLE_RATE, np.asarray(audio, dtype=np.float32))
+    asr.decode_stream(st)
+    return (st.result.text or "").strip()
+
+
+def vad_feed(vad, buf):
+    """Feed leftover buffer in window_size chunks; return remaining samples."""
+    n = len(buf)
+    i = 0
+    while n - i >= VAD_WINDOW:
+        vad.accept_waveform(buf[i : i + VAD_WINDOW])
+        i += VAD_WINDOW
+    return buf[i:]
+
+
+def vad_drain_segments(vad):
+    segs = []
+    while not vad.empty():
+        front = vad.front
+        s = front() if callable(front) else front
+        segs.append(np.array(s.samples, dtype=np.float32))
+        vad.pop()
+    return segs
+
+
+def split_sentences(text, max_len=60):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if not text:
+        return []
+    parts = re.split(r"(?<=[。！？!?;；])", text)
+    out = []
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        while len(p) > max_len:
+            cut = max(p.rfind("，", 0, max_len), p.rfind(",", 0, max_len), p.rfind(" ", 0, max_len))
+            if cut <= 5:
+                cut = max_len - 1
+            out.append(p[: cut + 1].strip())
+            p = p[cut + 1 :].strip()
+        if p:
+            out.append(p)
+    return out
+
+
+class TTS:
+    """Neural TTS (edge-tts) spoken sentence by sentence, fallback to SAPI. Dedicated worker thread."""
+
+    def __init__(
+        self,
+        engine="edge",
+        voice="zh-CN-XiaoyiNeural",
+        rate="+8%",
+        pitch="+15Hz",
+        volume="+0%",
+        sapi_voice="Huihui",
+        sapi_volume=85,
+        sapi_rate=0,
+        log=print,
+    ):
+        self.q = queue.Queue()
+        self.log = log
+        self.speaking = False
+        self.engine = engine
+        self.voice = voice
+        self.rate = rate
+        self.pitch = pitch
+        self.volume = volume
+        self._sapi_voice = sapi_voice
+        self._sapi_volume = sapi_volume
+        self._sapi_rate = sapi_rate
+        self._tmp_wav = os.path.join(tempfile.gettempdir(), "xiaohua_tts.wav")
+        self._cache = {}
+        self._synth_lock = threading.Lock()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    async def _edge_stream(self, text, voice=None, rate=None, pitch=None):
+        import edge_tts
+
+        c = edge_tts.Communicate(
+            text,
+            voice or self.voice,
+            rate=rate or self.rate,
+            pitch=pitch or self.pitch,
+            volume=self.volume,
+        )
+        buf = bytearray()
+        async for chunk in c.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                buf.extend(chunk["data"])
+        return bytes(buf)
+
+    def _edge_synth(self, text, voice=None, rate=None, pitch=None):
+        v, r, pt = voice or self.voice, rate or self.rate, pitch or self.pitch
+        key = (text, v, r, pt, self.volume)
+        mp3 = self._cache.get(key)
+        if mp3 is not None:
+            return mp3
+        with self._synth_lock:
+            mp3 = self._cache.get(key)
+            if mp3 is None:
+                mp3 = asyncio.run(self._edge_stream(text, v, r, pt))
+                if mp3:
+                    self._cache[key] = mp3
+        return mp3
+
+    def _edge_try(self, text, voice=None, rate=None, pitch=None, tries=2):
+        last = None
+        for _ in range(tries):
+            try:
+                self._say_edge(text, voice, rate, pitch)
+                return True
+            except Exception as e:
+                last = e
+                time.sleep(0.35)
+        raise last
+
+    def prewarm(self, texts, voice=None, rate=None, pitch=None):
+        def _run():
+            for t in texts:
+                if not t:
+                    continue
+                for sent in split_sentences(t):
+                    try:
+                        self._edge_synth(sent, voice, rate, pitch)
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _say_edge(self, text, voice=None, rate=None, pitch=None):
+        import winsound
+
+        import miniaudio
+
+        mp3 = self._edge_synth(text, voice, rate, pitch)
+        if not mp3:
+            raise RuntimeError("empty audio")
+        d = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
+        with wave.open(self._tmp_wav, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(d.samples.tobytes())
+        winsound.PlaySound(self._tmp_wav, winsound.SND_FILENAME | winsound.SND_SYNC)
+
+    def _worker(self):
+        import comtypes
+        import comtypes.client
+
+        comtypes.CoInitialize()
+        sapi = None
+        try:
+            sapi = comtypes.client.CreateObject("SAPI.SpVoice")
+            vs = sapi.GetVoices()
+            for i in range(vs.Count):
+                d = vs.Item(i).GetDescription()
+                if self._sapi_voice.lower() in d.lower():
+                    sapi.Voice = vs.Item(i)
+                    break
+            sapi.Volume = self._sapi_volume
+            sapi.Rate = self._sapi_rate
+        except Exception as e:
+            self.log(f"SAPI 初始化失败: {e!r}")
+        while True:
+            item = self.q.get()
+            if item is None:
+                break
+            text, ev, voice, rate, pitch = item
+            self.speaking = True
+            for sent in split_sentences(text):
+                try:
+                    if self.engine == "edge":
+                        try:
+                            self._edge_try(sent, voice, rate, pitch)
+                            continue
+                        except Exception as e:
+                            self.log(f"edge-tts 播放失败，回退 SAPI: {e!r}")
+                            fixed = re.sub(r"[^\u4e00-\u9fff\w，。！？、；：\s.%+\-]", "", sent).strip()
+                            if fixed and fixed != sent:
+                                try:
+                                    self._edge_try(fixed, voice, rate, pitch)
+                                    continue
+                                except Exception:
+                                    pass
+                    if sapi is not None:
+                        sapi.Speak(sent)
+                except Exception as e:
+                    self.log(f"TTS 播放失败: {e!r}")
+            time.sleep(0.15)
+            self.speaking = False
+            if ev is not None:
+                ev.set()
+
+    def say(self, text, wait=False, voice=None, rate=None, pitch=None):
+        if not text:
+            if wait:
+                return
+            return
+        ev = threading.Event() if wait else None
+        self.q.put((text, ev, voice, rate, pitch))
+        if ev is not None:
+            ev.wait()
+
+
+def llm_condense_task_speech(raw, cfg, log=print, max_chars=300):
+    """用本地网关大模型把办事类回复改写成只含关键信息/交互问题/最终结果的语音播报。失败返回空串。"""
+    key = (cfg.get("llm_api_key") or "").strip()
+    if not key or not (raw or "").strip():
+        return ""
+    url = cfg.get("llm_url", "http://192.168.3.3:3065/v1").rstrip("/") + "/chat/completions"
+    model = cfg.get("llm_model", "DeepSeek-V4.1-Flash")
+    prompt = (
+        "你是语音助手「小花」的播报整理器。下面是一条助手在电脑上办完事后的文字回复，"
+        "请把它改写成适合语音朗读的口语播报：只保留关键信息、需要用户确认或回答的问题、最终结果；"
+        "省略中间过程、步骤、改了哪些文件、测试细节、日志、命令、代码；不要 markdown 和表情符号；"
+        "保留原回复里可爱的语气（如喵），不要加戏；纯口语自然流畅，不超过 %d 字；"
+        "如果原回复是在向用户提问，问题要保留。只输出播报文本，不要任何解释。\n\n原文：\n%s"
+        % (max_chars, raw[:6000])
+    )
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.3,
+        "max_tokens": 600,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=float(cfg.get("llm_timeout_sec", 15))) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        content = (data["choices"][0]["message"]["content"] or "").strip()
+        content = re.sub(r"^```[a-zA-Z]*\n?|```$", "", content).strip().strip('"“”')
+        content = re.sub(r"\s+", " ", content)
+        return content
+    except Exception as e:
+        log("LLM 精简失败，回退本地规则:", repr(e))
+        return ""
