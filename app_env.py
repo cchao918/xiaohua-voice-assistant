@@ -28,6 +28,7 @@ LOG_PATH = os.path.join(LOG_DIR, "xiaohua.log")
 DEFAULT_CONFIG = {
     "models_dir": "models",
     "keywords_file": "keywords.txt",
+    "wake_word": "小花小花",
     "input_device": None,
     "tts_engine": "edge",
     "tts_voice": "zh-CN-XiaoyiNeural",

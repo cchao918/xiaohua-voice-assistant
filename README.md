@@ -5,7 +5,7 @@
 ## 功能
 
 - **托盘菜单与直接聆听**：左键点击托盘里的小猫头像可跳过唤醒词直接开始聆听；右键菜单提供「激活/暂停」「设置」「退出」三项，其中「激活/暂停」控制关键字「小花小花」的监听开关，暂停后立即停止收音。
-- **语音唤醒**：激活状态下离线唤醒词「小花小花」（sherpa-onnx KWS）持续监听。
+- **语音唤醒**：激活状态下离线唤醒词持续监听（sherpa-onnx KWS），默认「小花小花」，可在设置页「唤醒词」或配置 `wake_word` 改成其他中文词（用 pypinyin 自动生成 KWS 关键词文件，保存后实时重载）。
 - **离线识别**：Silero VAD 断句 + SenseVoice 中文语音识别，全部在本机完成。
 - **注入 Qoder 桌面端**：自动把说的话填进 Qoder CN 输入框并发送；每次唤醒新开一个任务，连续对话留在同一个任务里。
 - **Qoder CLI 后端（可选）**：改用本机 `qoderclicn`（Qoder CLI CN）的 print 模式非交互对话，不依赖桌面窗口；在设置页「Qoder CLI」分组里切换交互方式、CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具与额外参数，同一会话内自动 `--resume` 续接上下文。
@@ -177,7 +177,8 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `models_dir` | `models` | 模型目录（打包版相对于内置资源目录） |
-| `keywords_file` | `keywords.txt` | 唤醒词文件 |
+| `keywords_file` | `keywords.txt` | 默认唤醒词文件（自定义 `wake_word` 时会自动生成对应关键词文件） |
+| `wake_word` | `小花小花` | 唤醒词，支持任意中文词（需 KWS tokens 能拼出拼音） |
 | `tts_engine` | `edge` | `edge` 神经网络语音 / `sapi` 系统离线语音 |
 | `tts_voice` | `zh-CN-XiaoyiNeural` | Edge 音色 |
 | `tts_rate` / `tts_pitch` | `+8%` / `+15Hz` | 朗读语速 / 音调 |

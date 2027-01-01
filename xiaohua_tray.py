@@ -392,6 +392,8 @@ class SettingsWindow(QWidget):
         f2.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         f2.setHorizontalSpacing(10)
         f2.setVerticalSpacing(5)
+        self.ed_wake_word = QLineEdit()
+        self.ed_wake_word.setPlaceholderText("小花小花")
         self.ed_wake_reply = QLineEdit()
         self.ed_wake_reply.setPlaceholderText("来啦来啦～人家来啦呀～")
         self.sp_timeout = QSpinBox()
@@ -401,6 +403,7 @@ class SettingsWindow(QWidget):
         self.sp_retries.setRange(0, 5)
         self.sp_retries.setSuffix(" 次")
         self.chk_new_task = QCheckBox("每次唤醒新开一个 Qoder 任务（连续对话留在同一个任务里）")
+        f2.addRow("唤醒词：", self.ed_wake_word)
         f2.addRow("唤醒应答语：", self.ed_wake_reply)
         f2.addRow("连续对话等待：", self.sp_timeout)
         f2.addRow("没听清自动重试：", self.sp_retries)
@@ -499,6 +502,7 @@ class SettingsWindow(QWidget):
     def _load(self):
         cfg = load_cfg()
         self.chk_autostart.setChecked(is_autostart())
+        self.ed_wake_word.setText(cfg.get("wake_word", "小花小花"))
         self.ed_wake_reply.setText(cfg.get("wake_reply", "来啦来啦～人家来啦呀～"))
         self.sp_timeout.setValue(int(cfg.get("conv_timeout_sec", 8)))
         self.sp_retries.setValue(int(cfg.get("max_capture_retries", 2)))
@@ -543,9 +547,12 @@ class SettingsWindow(QWidget):
     def _save(self):
         try:
             cfg = load_cfg()
+            old_wake_word = cfg.get("wake_word", "小花小花")
+            new_wake_word = self.ed_wake_word.text().strip() or "小花小花"
             cfg.update(
                 {
                     "autostart": self.chk_autostart.isChecked(),
+                    "wake_word": new_wake_word,
                     "wake_reply": self.ed_wake_reply.text().strip() or "来啦来啦～",
                     "conv_timeout_sec": self.sp_timeout.value(),
                     "max_capture_retries": self.sp_retries.value(),
@@ -575,7 +582,9 @@ class SettingsWindow(QWidget):
             if a is not None:
                 a.cfg.update(cfg)
                 self._apply_to_tts(a, cfg)
-            self._flash("已保存喵～设置马上生效")
+                if new_wake_word != old_wake_word:
+                    a.request_reload_kws()
+            self._flash("已保存喵～设置马上生效" + ("，唤醒词已更新" if new_wake_word != old_wake_word else ""))
         except Exception as e:
             self._flash(f"保存失败：{e}")
 

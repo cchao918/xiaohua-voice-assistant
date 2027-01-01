@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -43,8 +44,9 @@ class VoiceAssistant:
             self.conv_keep_days = 35
         app_env.cleanup_conversation_logs(self.conv_keep_days)
         self.log("加载模型中...")
+        self._kws_dirty = False
         m = app_env.res_path(self.cfg["models_dir"])
-        self.kws = vio.make_kws(m, app_env.res_path(self.cfg["keywords_file"]))
+        self.kws = vio.make_kws(m, self._resolve_keywords_file(m))
         self.vad_cfg = vio.make_vad_config(m)
         self.asr = vio.make_asr(m)
         self.tts = vio.TTS(
@@ -107,6 +109,20 @@ class VoiceAssistant:
 
     def _aborted(self):
         return self._paused.is_set() or self._stop_evt.is_set()
+
+    def _resolve_keywords_file(self, models_dir):
+        wake_word = (self.cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+        fallback = app_env.res_path(self.cfg.get("keywords_file", "keywords.txt"))
+        safe = re.sub(r"[^\w\u4e00-\u9fff-]", "_", wake_word)
+        out = app_env.user_path("keywords_%s.txt" % safe)
+        p = vio.write_wake_keywords(wake_word, models_dir, out)
+        if p:
+            return p
+        self.log(f"唤醒词「{wake_word}」生成关键词失败，回退默认 {fallback}")
+        return fallback
+
+    def request_reload_kws(self):
+        self._kws_dirty = True
 
     def _make_ding(self):
         import tempfile
@@ -424,7 +440,8 @@ class VoiceAssistant:
         time.sleep(0.1)
         while self.tts.speaking:
             time.sleep(0.05)
-        self.log("已待命，等待唤醒词「小花小花」或托盘左键直接聆听")
+        ww0 = (cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+        self.log(f"已待命，等待唤醒词「{ww0}」或托盘左键直接聆听")
         vad = so.VoiceActivityDetector(self.vad_cfg, buffer_size_in_seconds=20)
         while not self._stop_evt.is_set():
             if self._paused.is_set():
@@ -439,8 +456,19 @@ class VoiceAssistant:
                     blocksize=1600,
                 ) as st:
                     kws_stream = self.kws.create_stream()
-                    self.log("麦克风已打开，监听唤醒词「小花小花」")
+                    wake_word = (self.cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+                    self.log(f"麦克风已打开，监听唤醒词「{wake_word}」")
                     while not self._stop_evt.is_set() and not self._paused.is_set():
+                        if self._kws_dirty:
+                            self._kws_dirty = False
+                            try:
+                                m2 = app_env.res_path(cfg["models_dir"])
+                                self.kws = vio.make_kws(m2, self._resolve_keywords_file(m2))
+                                kws_stream = self.kws.create_stream()
+                                wake_word = (cfg.get("wake_word") or "小花小花").strip() or "小花小花"
+                                self.log(f"唤醒词已更新为「{wake_word}」")
+                            except Exception as e:
+                                self.log("更新唤醒词失败:", repr(e))
                         if self.wake_requested.is_set():
                             self.wake_requested.clear()
                             self.log("托盘唤醒: 小花")

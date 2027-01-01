@@ -41,5 +41,6 @@
   "llm_api_key": "",
   "llm_model": "DeepSeek-V4.1-Flash",
   "llm_timeout_sec": 15,
-  "conversation_log_keep_days": 35
+  "conversation_log_keep_days": 35,
+  "wake_word": "小花小花"
 }

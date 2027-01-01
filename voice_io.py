@@ -38,6 +38,68 @@ def make_kws(models_dir, keywords_file):
     )
 
 
+_PINYIN_INITIALS = ("zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r", "z", "c", "s", "y", "w")
+
+
+def build_wake_keywords(wake_word, models_dir):
+    """把中文唤醒词转成 KWS 模型的 tokens 行，失败返回 None。"""
+    try:
+        from pypinyin import Style, pinyin
+    except Exception:
+        return None
+    tokens_path = os.path.join(models_dir, "kws", "tokens.txt")
+    try:
+        with open(tokens_path, "r", encoding="utf-8") as f:
+            vocab = {line.split()[0] for line in f if line.strip()}
+    except OSError:
+        return None
+    word = (wake_word or "").strip()
+    if not word:
+        return None
+    toks = []
+    chars = []
+    for ch in word:
+        if not ("\u4e00" <= ch <= "\u9fff"):
+            continue
+        try:
+            py = pinyin(ch, style=Style.TONE, heteronym=False, errors="ignore")[0][0]
+        except Exception:
+            return None
+        if not py:
+            return None
+        initial = ""
+        for ini in _PINYIN_INITIALS:
+            if py.startswith(ini) and len(py) > len(ini):
+                initial = ini
+                break
+        final = py[len(initial):]
+        if initial and final and initial in vocab and final in vocab:
+            toks.extend([initial, final])
+        elif py in vocab:
+            toks.append(py)
+        else:
+            return None
+        chars.append(ch)
+    if not chars:
+        return None
+    text = "".join(chars)
+    return " ".join(toks) + " @" + text + "\n"
+
+
+def write_wake_keywords(wake_word, models_dir, out_path):
+    """生成唤醒词关键词文件，成功返回路径，失败返回 None。"""
+    line = build_wake_keywords(wake_word, models_dir)
+    if not line:
+        return None
+    try:
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(line)
+        return out_path
+    except OSError:
+        return None
+
+
 def make_vad_config(models_dir, min_silence=0.5):
     cfg = so.VadModelConfig()
     cfg.silero_vad = so.SileroVadModelConfig(
