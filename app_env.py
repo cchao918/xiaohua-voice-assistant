@@ -46,7 +46,7 @@ DEFAULT_CONFIG = {
     "cli_command": "",
     "cli_cwd": "",
     "cli_model": "",
-    "cli_permission_mode": "default",
+    "cli_permission_mode": "bypass",
     "cli_max_turns": 0,
     "cli_allowed_tools": "",
     "cli_disallowed_tools": "",

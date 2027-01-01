@@ -522,7 +522,7 @@ class SettingsWindow(QWidget):
         self.ed_cli_command.setText(cfg.get("cli_command", ""))
         self.ed_cli_cwd.setText(cfg.get("cli_cwd", ""))
         self.ed_cli_model.setText(cfg.get("cli_model", ""))
-        pidx = self.cb_cli_perm.findData(cfg.get("cli_permission_mode", "default"))
+        pidx = self.cb_cli_perm.findData(cfg.get("cli_permission_mode", "bypass"))
         self.cb_cli_perm.setCurrentIndex(max(0, pidx))
         try:
             self.sp_cli_turns.setValue(int(cfg.get("cli_max_turns", 0) or 0))

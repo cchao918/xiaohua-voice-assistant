@@ -196,7 +196,7 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 | `cli_command` | 空（自动检测 `qoderclicn` / `qodercn` / `qoder`） | Qoder CLI 可执行文件路径 |
 | `cli_cwd` | 空（用户主目录） | CLI 工作目录（`-w`） |
 | `cli_model` | 空（CLI 默认模型） | 指定模型（`--model`） |
-| `cli_permission_mode` | `default` | `default` / `accept_edits` / `bypass`（跳过所有权限检查） |
+| `cli_permission_mode` | `bypass` | `bypass`（跳过所有权限检查，默认）/ `default` / `accept_edits` |
 | `cli_max_turns` | `0` | 最大对话轮数（0 为不限） |
 | `cli_allowed_tools` / `cli_disallowed_tools` | 空 | 允许 / 禁止的工具，逗号分隔，如 `Read,Write` |
 | `cli_extra_args` | 空 | 附加给 CLI 的额外参数 |
