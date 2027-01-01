@@ -247,11 +247,21 @@ class TTS:
         if not mp3:
             raise RuntimeError("empty audio")
         d = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
+        pcm = d.samples.tobytes()
+        # 裁掉 Edge TTS 自带的首尾静音（尾部常达 1 秒多），让提示音紧跟应答语
+        arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        idx = np.where(np.abs(arr) > 0.008)[0]
+        if len(idx):
+            sr = 24000
+            start = max(0, int(idx[0]) - int(0.02 * sr))
+            end = min(len(arr), int(idx[-1]) + int(0.06 * sr))
+            pcm = arr[start:end]
+            pcm = np.clip(pcm * 32768.0, -32768, 32767).astype("<i2").tobytes()
         with wave.open(self._tmp_wav, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(24000)
-            w.writeframes(d.samples.tobytes())
+            w.writeframes(pcm)
         play_wav(self._tmp_wav, blocking=True)
 
     def _find_espeak(self):
@@ -324,7 +334,7 @@ class TTS:
                         self._say_espeak(sent)
                 except Exception as e:
                     self.log(f"TTS 播放失败: {e!r}")
-            time.sleep(0.15)
+            time.sleep(0.05)
             self.speaking = False
             if ev is not None:
                 ev.set()

@@ -271,7 +271,7 @@ class VoiceAssistant:
                 if self._aborted():
                     return None
                 st.read(1600)
-            time.sleep(0.05)
+            time.sleep(0.01)
         self.play_ding(2 if retry_cue else 1)
         vad.reset()
         buf = np.zeros(0, dtype=np.float32)
