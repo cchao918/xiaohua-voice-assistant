@@ -731,7 +731,8 @@ class CatTray(QSystemTrayIcon):
                 a.request_stop()
             except Exception:
                 pass
-        self.win._quit()
+        self.hide()
+        os._exit(0)
 
     def _on_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
