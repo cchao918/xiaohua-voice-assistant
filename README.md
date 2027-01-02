@@ -23,6 +23,8 @@
 | 文件 | 说明 |
 | --- | --- |
 | `xiaohua_tray.py` | 程序入口：托盘图标、设置页（默认 CLI，可切换桌面端注入）、开机自启、后台启动语音助手 |
+| `xiaohua_cli.py` | 命令行版入口（无界面）：复用语音主流程，支持 `--text` / `--speak` / `--once` / `--config` |
+| `audio_in.py` | 麦克风输入抽象：优先 sounddevice(PortAudio)，缺失时回退 ALSA `arecord` |
 | `xiaohua.py` | 语音主流程：唤醒、连续对话、Qoder CLI / 桌面端注入、跟踪回复并朗读 |
 | `voice_io.py` | 唤醒词 (KWS)、VAD、识别 (ASR)、朗读 (TTS) 与可选的 LLM 精简 |
 | `qoder_ui.py` | Qoder 桌面端注入入口（按平台自动选择实现）与会话解析导出 |
@@ -34,6 +36,7 @@
 | `keywords.txt` | 唤醒词定义（「小花宝宝」） |
 | `assets/xiaohua.ico` / `assets/xiaohua.png` | Windows / Linux 三花猫程序图标 |
 | `start_xiaohua.sh` | Linux 源码启动脚本（使用项目内 `.venv`，支持 `--settings`、`--backend desktop`） |
+| `start_xiaohua_cli.sh` | 命令行版启动脚本（优先 `.venv`，其次系统 `python3`，参数原样传给 `xiaohua_cli.py`） |
 | `build_deepin.sh` | deepin/Linux 一键构建：依赖、模型、PyInstaller 打包与 `.deb` |
 | `config.example.json` | 配置示例（不含敏感信息） |
 
@@ -154,6 +157,23 @@ qoderclicn login
 
 CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，每次唤醒新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」（默认）。
 
+## 命令行版（无界面）
+
+不想开桌面/托盘、或者要跑在无图形环境的 Linux 上时，用命令行入口 `xiaohua_cli.py`（不 import PySide6，配置和语音流程与桌面版共用）：
+
+```bash
+./start_xiaohua_cli.sh                       # 常驻监听唤醒词「小花宝宝」，日志输出到终端和 xiaohua.log
+./start_xiaohua_cli.sh --once                # 完成一次唤醒对话后退出
+./start_xiaohua_cli.sh --text "今天天气怎么样"  # 文字模式：发给 CLI 后端并打印回复（不收音）
+./start_xiaohua_cli.sh --text "你好" --speak   # 文字模式并朗读回复
+./start_xiaohua_cli.sh --config /path/config.json
+```
+
+- **录音**：`audio_backend` 默认 `auto`——优先用 `sounddevice`（PortAudio），没有时自动回退 `arecord -f S16_LE -r 16000 -c 1 -t raw`。精简系统装 `alsa-utils` 即可（OpenWrt/iStoreOS：`opkg install alsa-utils kmod-usb-audio`）。
+- **播音**：与桌面版共用 `paplay` → `pw-play` → `aplay` → `sounddevice` 的 fallback 链。
+- **无桌面注入**：命令行版只用 `backend=cli`（`qoderclicn`）；`Ctrl+C` / `SIGTERM` 会打印日志并停止收音退出。
+- **musl 系统提示**：iStoreOS/OpenWrt 是 musl 且装不了 PyPI 的 glibc wheel，`sherpa-onnx` 等要在 glibc 的 Docker 容器里跑并透传 `/dev/snd`；脚本本身（`--text` 文字模式）只需 Python 3。
+
 ## 配置说明（config.json）
 
 | 字段 | 默认值 | 说明 |
@@ -161,6 +181,8 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 | `models_dir` | `models` | 模型目录（打包版相对于内置资源目录） |
 | `keywords_file` | `keywords.txt` | 默认唤醒词文件（自定义 `wake_word` 时会自动生成对应关键词文件） |
 | `wake_word` | `小花宝宝` | 唤醒词，支持任意中文词（需 KWS tokens 能拼出拼音） |
+| `input_device` | `null` | 输入设备（sounddevice 的设备索引或 arecord 的 `-D` 设备名，如 `plughw:1,0`） |
+| `audio_backend` | `auto` | 录音后端：`auto`（优先 sounddevice，缺失回退 arecord）/ `sounddevice` / `arecord` |
 | `tts_engine` | `edge` | `edge` 神经网络语音 / `sapi` 系统离线语音 |
 | `tts_voice` | `zh-CN-XiaoyiNeural` | Edge 音色 |
 | `tts_rate` / `tts_pitch` | `+8%` / `+15Hz` | 朗读语速 / 音调 |

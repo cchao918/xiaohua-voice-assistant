@@ -9,12 +9,12 @@ import time
 
 import numpy as np
 import sherpa_onnx as so
-import sounddevice as sd
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
 import app_env
+import audio_in
 import voice_io as vio
 from qoder_cli import QoderCli
 from qoder_ui import (
@@ -63,6 +63,7 @@ class VoiceAssistant:
         self.pending_q = queue.Queue()
         self.conv_ready = threading.Event()
         self.wake_requested = threading.Event()
+        self.stop_after_converse = False
         self.ding_path, self.ding2_path = self._make_ding()
         self.tts.prewarm(
             [self.cfg.get("wake_reply", "来啦来啦～人家来啦呀～")],
@@ -451,20 +452,14 @@ class VoiceAssistant:
         while self.tts.speaking:
             time.sleep(0.05)
         ww0 = self._wake_word()
-        self.log(f"已待命，等待唤醒词「{ww0}」或托盘左键直接聆听")
+        self.log(f"已待命，等待唤醒词「{ww0}」")
         vad = so.VoiceActivityDetector(self.vad_cfg, buffer_size_in_seconds=20)
         while not self._stop_evt.is_set():
             if self._paused.is_set():
                 time.sleep(0.15)
                 continue
             try:
-                with sd.InputStream(
-                    device=cfg.get("input_device"),
-                    samplerate=vio.SAMPLE_RATE,
-                    channels=1,
-                    dtype="float32",
-                    blocksize=1600,
-                ) as st:
+                with audio_in.open_input_stream(cfg, vio.SAMPLE_RATE) as st:
                     kws_stream = self.kws.create_stream()
                     wake_word = self._wake_word()
                     self.log(f"麦克风已打开，监听唤醒词「{wake_word}」")
@@ -485,6 +480,8 @@ class VoiceAssistant:
                             self.kws.reset_stream(kws_stream)
                             self.converse(st, vad)
                             self.kws.reset_stream(kws_stream)
+                            if self.stop_after_converse or self._stop_evt.is_set():
+                                return
                             continue
                         data, _ = st.read(1600)
                         chunk = data.reshape(-1).astype(np.float32)
@@ -505,6 +502,8 @@ class VoiceAssistant:
                         self.kws.reset_stream(kws_stream)
                         self.converse(st, vad)
                         self.kws.reset_stream(kws_stream)
+                        if self.stop_after_converse or self._stop_evt.is_set():
+                            return
             except Exception as e:
                 if self._stop_evt.is_set():
                     break

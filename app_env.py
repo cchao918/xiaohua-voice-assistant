@@ -31,6 +31,7 @@ DEFAULT_CONFIG = {
     "keywords_file": "keywords.txt",
     "wake_word": "小花宝宝",
     "input_device": None,
+    "audio_backend": "auto",
     "tts_engine": "edge",
     "tts_voice": "zh-CN-XiaoyiNeural",
     "tts_rate": "+8%",

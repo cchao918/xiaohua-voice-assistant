@@ -203,7 +203,10 @@ def play_wav(path, blocking=True):
             return
         except Exception:
             pass
-    import sounddevice as sd
+    try:
+        import sounddevice as sd
+    except Exception as e:
+        raise RuntimeError("没有可用的播放器（paplay/pw-play/aplay），也没装 sounddevice") from e
 
     with wave.open(path, "rb") as w:
         sr = w.getframerate()

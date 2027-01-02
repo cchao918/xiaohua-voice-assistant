@@ -2,6 +2,7 @@
   "models_dir": "models",
   "keywords_file": "keywords.txt",
   "input_device": null,
+  "audio_backend": "auto",
   "tts_engine": "edge",
   "tts_voice": "zh-CN-XiaoyiNeural",
   "tts_rate": "+8%",
