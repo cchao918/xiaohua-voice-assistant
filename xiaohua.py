@@ -63,6 +63,10 @@ class VoiceAssistant:
         self.pending_q = queue.Queue()
         self.conv_ready = threading.Event()
         self.wake_requested = threading.Event()
+        self._standby_evt = threading.Event()
+        self._turn_gen = 0
+        self._turn_cancel = None
+        self._in_converse = False
         self.stop_after_converse = False
         self.ding_path, self.ding2_path = self._make_ding()
         self.tts.prewarm(
@@ -117,8 +121,40 @@ class VoiceAssistant:
         self._stop_evt.set()
         self._paused.clear()
 
+    def request_standby(self):
+        """切换交互方式后立即结束当前对话与旧任务，回到待命监听唤醒词。"""
+        self._turn_gen += 1
+        if self._turn_cancel is not None:
+            try:
+                self._turn_cancel.set()
+            except Exception:
+                pass
+        self._standby_evt.set()
+        self.wake_requested.clear()
+        if not self._stop_evt.is_set():
+            self._paused.clear()
+        while True:
+            try:
+                self.pending_q.get_nowait()
+            except queue.Empty:
+                break
+        if hasattr(self, "tts"):
+            try:
+                self.tts.cancel()
+            except Exception:
+                pass
+        if not self._in_converse:
+            self._standby_evt.clear()
+            if not self._stop_evt.is_set():
+                self.log("交互方式已切换，重新转入待命")
+
+    def _turn_cancelled(self, turn_gen=None, cancel_evt=None):
+        if cancel_evt is not None and cancel_evt.is_set():
+            return True
+        return turn_gen is not None and turn_gen != self._turn_gen
+
     def _aborted(self):
-        return self._paused.is_set() or self._stop_evt.is_set()
+        return self._paused.is_set() or self._stop_evt.is_set() or self._standby_evt.is_set()
 
     def _resolve_keywords_file(self, models_dir):
         wake_word = self._wake_word()
@@ -224,27 +260,40 @@ class VoiceAssistant:
         )
         self.log("Qoder 交互方式:", mode_label)
         while True:
-            text, new_task = self.pending_q.get()
+            item = self.pending_q.get()
+            if len(item) == 2:
+                text, new_task = item
+                turn_gen, cancel_evt = None, None
+            else:
+                text, new_task, turn_gen, cancel_evt = item
+            if self._turn_cancelled(turn_gen, cancel_evt):
+                continue
             try:
                 if self.backend_name() == "cli":
                     if cli is None:
                         cli = QoderCli(self.cfg, log=self.log)
-                    self._handle_cli_command(cli, text, new_task)
+                    self._handle_cli_command(cli, text, new_task, turn_gen=turn_gen, cancel_evt=cancel_evt)
                 else:
                     if ui is None:
                         ui = QoderUI(self.cfg["qoder_window_title"], log=self.log)
-                    self._handle_command(ui, text, new_task)
+                    self._handle_command(ui, text, new_task, turn_gen=turn_gen, cancel_evt=cancel_evt)
             except Exception as e:
-                self.log("处理指令异常:", repr(e))
+                if not self._turn_cancelled(turn_gen, cancel_evt):
+                    self.log("处理指令异常:", repr(e))
             finally:
-                self.conv_ready.set()
+                if turn_gen is None or turn_gen == self._turn_gen:
+                    self.conv_ready.set()
 
-    def _handle_cli_command(self, cli, text, new_task=False):
+    def _handle_cli_command(self, cli, text, new_task=False, turn_gen=None, cancel_evt=None):
         cfg = self.cfg
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         if new_task:
             cli.reset_session()
         self.log("CLI 发送:", text)
-        res = cli.ask(text, log=self.log)
+        res = cli.ask(text, log=self.log, cancel_evt=cancel_evt)
+        if res.get("cancelled") or self._turn_cancelled(turn_gen, cancel_evt):
+            return
         if not res.get("ok"):
             self.log("CLI 失败:", res.get("error"))
             self._log_conv("cli", text, error=res.get("error") or "CLI 失败")
@@ -260,14 +309,18 @@ class VoiceAssistant:
         else:
             self.log("CLI 收到回复:", reply[:120].replace("\n", " "))
             speech = clean_for_speech(reply, cfg.get("max_speak_chars", 1500))
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         self._log_conv("cli", text, reply=reply, speech=speech, session_id=res.get("session_id") or "")
         self.tts.say(speech, wait=True)
 
-    def _handle_command(self, ui, text, new_task=False):
-        self._handle_command_inner(ui, text, new_task)
+    def _handle_command(self, ui, text, new_task=False, turn_gen=None, cancel_evt=None):
+        self._handle_command_inner(ui, text, new_task, turn_gen=turn_gen, cancel_evt=cancel_evt)
 
-    def _handle_command_inner(self, ui, text, new_task=False):
+    def _handle_command_inner(self, ui, text, new_task=False, turn_gen=None, cancel_evt=None):
         cfg = self.cfg
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         t_send = time.time()
         if new_task:
             created = ui.new_task()
@@ -275,8 +328,12 @@ class VoiceAssistant:
             if not created:
                 ui.activate()
             t_send = time.time()
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         ok, reason = ui.inject(text, wait_idle_sec=cfg.get("busy_wait_sec", 240), log=self.log)
         self.log(f"注入结果: ok={ok} reason={reason}")
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         if reason == "draft":
             self._log_conv("desktop", text, error="输入框里有字，未发送")
             self.tts.say(cfg.get("draft_prompt", "输入框里有字，先不发送"))
@@ -287,6 +344,8 @@ class VoiceAssistant:
             return
         path = None
         for _ in range(25):
+            if self._turn_cancelled(turn_gen, cancel_evt):
+                return
             path = find_user_message(cfg["projects_dir"], text, t_send)
             if path:
                 break
@@ -296,10 +355,14 @@ class VoiceAssistant:
             if ui.submit_via_button():
                 t_send2 = time.time()
                 for _ in range(25):
+                    if self._turn_cancelled(turn_gen, cancel_evt):
+                        return
                     path = find_user_message(cfg["projects_dir"], text, t_send2)
                     if path:
                         break
                     time.sleep(0.3)
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         if not path:
             self.log("发送确认失败")
             self._log_conv("desktop", text, error="发送确认失败")
@@ -310,6 +373,8 @@ class VoiceAssistant:
         deadline = time.time() + cfg.get("reply_timeout_sec", 900)
         used_action = False
         while time.time() < deadline:
+            if self._turn_cancelled(turn_gen, cancel_evt):
+                return
             time.sleep(0.4)
             for entry in tailer.poll():
                 if entry_is_action(entry):
@@ -325,11 +390,15 @@ class VoiceAssistant:
                     else:
                         self.log("收到回复:", reply[:120].replace("\n", " "))
                         speech = clean_for_speech(reply, cfg.get("max_speak_chars", 1500))
+                    if self._turn_cancelled(turn_gen, cancel_evt):
+                        return
                     self._log_conv(
                         "desktop", text, reply=reply, speech=speech, session_id=os.path.basename(path)
                     )
                     self.tts.say(speech, wait=True)
                     return
+        if self._turn_cancelled(turn_gen, cancel_evt):
+            return
         self.log("等待回复超时")
         self._log_conv("desktop", text, error="等待回复超时")
         self.tts.say("等了好久还没回复，我先不念啦")
@@ -448,7 +517,10 @@ class VoiceAssistant:
                 return
             is_first = self.new_task_for_turn(first)
             first = False
-            self.pending_q.put((text, is_first))
+            self._turn_gen += 1
+            cancel_evt = threading.Event()
+            self._turn_cancel = cancel_evt
+            self.pending_q.put((text, is_first, self._turn_gen, cancel_evt))
             while not self.conv_ready.wait(0.05):
                 if self._aborted():
                     return
@@ -492,7 +564,7 @@ class VoiceAssistant:
                             self.wake_requested.clear()
                             self.log("托盘唤醒: 小花")
                             self.kws.reset_stream(kws_stream)
-                            self.converse(st, vad)
+                            self._run_converse(st, vad)
                             self.kws.reset_stream(kws_stream)
                             if self.stop_after_converse or self._stop_evt.is_set():
                                 return
@@ -514,7 +586,7 @@ class VoiceAssistant:
                             continue
                         self.log("检测到唤醒词:", res.strip())
                         self.kws.reset_stream(kws_stream)
-                        self.converse(st, vad)
+                        self._run_converse(st, vad)
                         self.kws.reset_stream(kws_stream)
                         if self.stop_after_converse or self._stop_evt.is_set():
                             return
@@ -523,6 +595,17 @@ class VoiceAssistant:
                     break
                 self.log("音频流异常，2秒后重试:", repr(e))
                 time.sleep(2)
+
+    def _run_converse(self, st, vad):
+        self._in_converse = True
+        try:
+            self.converse(st, vad)
+        finally:
+            self._in_converse = False
+            if self._standby_evt.is_set():
+                self._standby_evt.clear()
+                if not self._paused.is_set() and not self._stop_evt.is_set():
+                    self.log("交互方式已切换，重新转入待命")
 
 
 if __name__ == "__main__":

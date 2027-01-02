@@ -359,7 +359,7 @@ class SettingsWindow(QWidget):
         row_cli_test = QHBoxLayout()
         row_cli_test.addWidget(self.btn_test_cli)
         row_cli_test.addStretch(1)
-        lbl_cli_hint = QLabel("默认使用 Qoder CLI（首次使用请先在终端运行 qoderclicn login 登录）；也可以切换为「注入新任务」（每次唤醒新建 Qoder 桌面任务）或「注入当前任务」（直接注入当前打开的任务）。")
+        lbl_cli_hint = QLabel("默认使用 Qoder CLI（首次使用请先在终端运行 qoderclicn login 登录）；也可以切换为「注入新任务」（每次唤醒新建 Qoder 桌面任务）或「注入当前任务」（直接注入当前打开的任务）。CLI 参数随时可编辑，切回 CLI 立即生效。")
         lbl_cli_hint.setObjectName("hint")
         lbl_cli_hint.setWordWrap(True)
         fcli.addRow("交互方式：", self.cb_backend)
@@ -500,9 +500,10 @@ class SettingsWindow(QWidget):
         outer.addWidget(footer)
 
     def _update_backend_state(self):
+        # CLI 参数始终可编辑，切回 CLI 后直接生效
         is_cli = self.cb_backend.currentData() == "cli"
         for w in self.cli_widgets:
-            w.setEnabled(is_cli)
+            w.setEnabled(True)
         if hasattr(self, "chk_new_task"):
             self.chk_new_task.setEnabled(is_cli)
             self.chk_new_task.setToolTip(
@@ -570,6 +571,10 @@ class SettingsWindow(QWidget):
             cfg = load_cfg()
             old_wake_word = cfg.get("wake_word") or app_env.DEFAULT_WAKE_WORD
             new_wake_word = self.ed_wake_word.text().strip() or app_env.DEFAULT_WAKE_WORD
+            old_backend = app_env.normalize_backend(
+                cfg.get("backend"), cfg.get("new_task_per_wake", True)
+            )
+            new_backend = self.cb_backend.currentData()
             cfg.update(
                 {
                     "autostart": self.chk_autostart.isChecked(),
@@ -605,8 +610,15 @@ class SettingsWindow(QWidget):
                 self._apply_to_tts(a, cfg)
                 if new_wake_word != old_wake_word:
                     a.request_reload_kws()
+                if new_backend != old_backend and hasattr(a, "request_standby"):
+                    a.request_standby()
             self._refresh_wake_hint(new_wake_word)
-            self._flash("已保存喵～设置马上生效" + ("，唤醒词已更新" if new_wake_word != old_wake_word else ""))
+            msg = "已保存喵～设置马上生效"
+            if new_wake_word != old_wake_word:
+                msg += "，唤醒词已更新"
+            if new_backend != old_backend:
+                msg += "，已重新转入待命"
+            self._flash(msg)
         except Exception as e:
             self._flash(f"保存失败：{e}")
 

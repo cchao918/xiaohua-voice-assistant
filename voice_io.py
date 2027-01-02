@@ -184,8 +184,10 @@ def _linux_play_cmd():
     return None
 
 
-def play_wav(path, blocking=True):
+def play_wav(path, blocking=True, cancel_evt=None, proc_box=None):
     """播放 wav：Windows 用 winsound，Linux 用 paplay/pw-play/aplay，缺失时回退 sounddevice。"""
+    if cancel_evt is not None and cancel_evt.is_set():
+        return
     if IS_WINDOWS:
         import winsound
 
@@ -196,13 +198,36 @@ def play_wav(path, blocking=True):
     cmd = _linux_play_cmd()
     if cmd:
         try:
-            if blocking:
+            if blocking and cancel_evt is not None:
+                proc = subprocess.Popen(cmd + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if proc_box is not None:
+                    proc_box[0] = proc
+                while proc.poll() is None:
+                    if cancel_evt.is_set():
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=0.5)
+                        except Exception:
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
+                        break
+                    time.sleep(0.03)
+                if proc_box is not None:
+                    proc_box[0] = None
+            elif blocking:
                 subprocess.run(cmd + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
             else:
                 subprocess.Popen(cmd + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         except Exception:
             pass
+    if cancel_evt is not None and cancel_evt.is_set():
+        return
     try:
         import sounddevice as sd
     except Exception as e:
@@ -249,7 +274,30 @@ class TTS:
         self._tmp_wav = os.path.join(tempfile.gettempdir(), "xiaohua_tts.wav")
         self._cache = {}
         self._synth_lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._play_box = [None]
+        self._gen = 0
         threading.Thread(target=self._worker, daemon=True).start()
+
+    def cancel(self):
+        self._gen += 1
+        self._cancel.set()
+        while True:
+            try:
+                item = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if len(item) > 1 and item[1] is not None:
+                try:
+                    item[1].set()
+                except Exception:
+                    pass
+        proc = self._play_box[0]
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
 
     async def _edge_stream(self, text, voice=None, rate=None, pitch=None):
         import edge_tts
@@ -335,7 +383,7 @@ class TTS:
             w.setsampwidth(2)
             w.setframerate(24000)
             w.writeframes(pcm)
-        play_wav(self._tmp_wav, blocking=True)
+        play_wav(self._tmp_wav, blocking=True, cancel_evt=self._cancel, proc_box=self._play_box)
 
     def _find_espeak(self):
         for name in ("espeak-ng", "espeak"):
@@ -353,7 +401,7 @@ class TTS:
             [exe, "-v", "cmn", "-s", "170", "-w", wav, text],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
         )
-        play_wav(wav, blocking=True)
+        play_wav(wav, blocking=True, cancel_evt=self._cancel, proc_box=self._play_box)
 
     def _init_sapi(self):
         import comtypes
@@ -384,10 +432,21 @@ class TTS:
             item = self.q.get()
             if item is None:
                 break
-            text, ev, voice, rate, pitch, tail_wav = item
+            text, ev, voice, rate, pitch, tail_wav, gen = item
+            if gen != self._gen:
+                if ev is not None:
+                    ev.set()
+                continue
+            self._cancel.clear()
+            if gen != self._gen:
+                if ev is not None:
+                    ev.set()
+                continue
             self.speaking = True
             sentences = split_sentences(text)
             for si, sent in enumerate(sentences):
+                if self._cancel.is_set():
+                    break
                 tail = tail_wav if si == len(sentences) - 1 else None
                 tail_played = False
                 try:
@@ -412,9 +471,9 @@ class TTS:
                         self._say_espeak(sent)
                 except Exception as e:
                     self.log(f"TTS 播放失败: {e!r}")
-                if tail and not tail_played:
+                if tail and not tail_played and not self._cancel.is_set():
                     try:
-                        play_wav(tail, blocking=True)
+                        play_wav(tail, blocking=True, cancel_evt=self._cancel, proc_box=self._play_box)
                     except Exception:
                         pass
             time.sleep(0.05)
@@ -428,7 +487,9 @@ class TTS:
                 return
             return
         ev = threading.Event() if wait else None
-        self.q.put((text, ev, voice, rate, pitch, tail_wav))
+        self._gen += 1
+        gen = self._gen
+        self.q.put((text, ev, voice, rate, pitch, tail_wav, gen))
         if ev is not None:
             ev.wait()
 

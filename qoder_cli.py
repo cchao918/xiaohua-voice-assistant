@@ -198,7 +198,7 @@ def _friendly_error(err, stderr_tail):
     return (err or stderr_tail or "Qoder CLI 没有返回内容").strip()[:200]
 
 
-def run_cli(args, cfg, log=print):
+def run_cli(args, cfg, log=print, cancel_evt=None):
     """运行 Qoder CLI 并收集回复，返回 dict(ok, reply, used_action, session_id, error, returncode)。"""
     timeout = float(cfg.get("reply_timeout_sec", 900))
     cwd = (cfg.get("cli_cwd") or "").strip()
@@ -265,15 +265,22 @@ def run_cli(args, cfg, log=print):
     state = _State()
     deadline = time.time() + timeout
     timed_out = False
+    cancelled = False
     eof = False
     while True:
         remaining = deadline - time.time()
         if remaining <= 0:
             timed_out = True
             break
+        if cancel_evt is not None and cancel_evt.is_set():
+            cancelled = True
+            break
         try:
             item = lines.get(timeout=min(0.5, remaining))
         except queue.Empty:
+            if cancel_evt is not None and cancel_evt.is_set():
+                cancelled = True
+                break
             if proc.poll() is not None:
                 continue
             continue
@@ -281,7 +288,7 @@ def run_cli(args, cfg, log=print):
             eof = True
             break
         state.feed(item)
-    if timed_out:
+    if timed_out or cancelled:
         try:
             proc.kill()
         except Exception:
@@ -298,6 +305,16 @@ def run_cli(args, cfg, log=print):
     stderr_tail = "".join(stderr_buf[-20:]).strip()
 
     reply = state.reply()
+    if cancelled:
+        return {
+            "ok": False,
+            "reply": reply,
+            "used_action": state.used_action,
+            "session_id": state.session_id,
+            "error": "",
+            "returncode": rc,
+            "cancelled": True,
+        }
     if timed_out:
         return {
             "ok": False,
@@ -345,7 +362,7 @@ class QoderCli:
     def reset_session(self):
         self.session_id = None
 
-    def ask(self, text, log=None):
+    def ask(self, text, log=None, cancel_evt=None):
         log = log or self.log
         exe = find_cli(self.cfg)
         if not exe:
@@ -358,7 +375,7 @@ class QoderCli:
                 "returncode": -1,
             }
         args = build_args(self.cfg, exe, text, self.session_id)
-        res = run_cli(args, self.cfg, log)
-        if res.get("session_id"):
+        res = run_cli(args, self.cfg, log, cancel_evt=cancel_evt)
+        if res.get("session_id") and not res.get("cancelled"):
             self.session_id = res["session_id"]
         return res
