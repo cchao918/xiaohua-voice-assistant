@@ -8,13 +8,13 @@
 - **语音唤醒**：激活状态下离线唤醒词持续监听（sherpa-onnx KWS），默认「小花宝宝」，可在设置页「唤醒词」或配置 `wake_word` 改成其他中文词（用 pypinyin 自动生成 KWS 关键词文件，保存后实时重载）。
 - **离线识别**：Silero VAD 断句 + SenseVoice 中文语音识别，全部在本机完成。
 - **Qoder CLI 后端（默认）**：调用本机 `qoderclicn`（Qoder CLI CN）的 print 模式非交互对话，不依赖 Qoder 桌面窗口；可配置 CLI 路径、工作目录、模型、权限模式、最大轮数、允许/禁止工具与额外参数，同一会话内自动 `--resume` 续接上下文。
-- **切换 Qoder 桌面端注入**：在设置页「Qoder 交互方式」把交互方式改成「Qoder 桌面端注入」后，自动把说的话填进 Qoder CN 输入框并发送；每次唤醒新开一个任务，连续对话留在同一个任务里。
+- **切换 Qoder 桌面端注入**：在设置页「Qoder 交互方式」里可以切换为「注入新任务」（每次唤醒新建 Qoder 桌面任务）或「注入当前任务」（直接注入当前打开的任务），自动把说的话填进 Qoder CN 输入框并发送；同一轮连续对话都留在同一个任务里。
 - **智能朗读**：
   - 日常问答 / 闲聊 → 朗读整段回复；
   - 办事类任务（会自动调用工具干活）→ 只播报关键信息、需要确认的问题和最终结果，中间过程不念；
   - 默认使用微软 Edge 神经网络语音（晓伊），失败时自动回退到系统离线语音（Windows SAPI / Linux espeak-ng）。
 - **连续对话**：一次唤醒后可以连续说多句；没听清自动重试；说「拜拜 / 晚安」或静默超时回到唤醒词监听，说「退出小花」关闭程序。
-- **托盘与设置页**：右键托盘打开全中文设置页，可切换 CLI / 桌面端注入、调 CLI 参数、音色、语速、音调、唤醒词、唤醒应答语、等待时长、重试次数，支持开机自启。
+- **托盘与设置页**：右键托盘打开全中文设置页，可切换 CLI / 注入新任务 / 注入当前任务、调 CLI 参数、音色、语速、音调、唤醒词、唤醒应答语、等待时长、重试次数，支持开机自启。
 - **对话日志**：CLI 命令行与桌面端界面两种后端的对话（用户说的话、完整回复、实际朗读文本、会话号/错误）都会按天滚动写入 `~/.local/share/xiaohua-voice-assistant/conversations/conversation-YYYY-MM-DD.log`（可读文本），同时完整内容也会追加到主日志 `xiaohua.log`（设置页「打开日志」可见）；默认保留最近 35 天（`conversation_log_keep_days` 可调，保证至少一个月）。
 - **本地模型整理**：需要模型时可以把办事类回复交给本地 OpenAI 兼容网关精简成口语播报（可选，未配置 key 时自动用本地规则）。
 
@@ -35,7 +35,7 @@
 | `app_env.py` | 配置读写与源码 / 打包运行时的路径统一 |
 | `keywords.txt` | 唤醒词定义（「小花宝宝」） |
 | `assets/xiaohua.ico` / `assets/xiaohua.png` | Windows / Linux 三花猫程序图标 |
-| `start_xiaohua.sh` | Linux 源码启动脚本（使用项目内 `.venv`，支持 `--settings`、`--backend desktop`） |
+| `start_xiaohua.sh` | Linux 源码启动脚本（使用项目内 `.venv`，支持 `--settings`、`--backend desktop_new` / `desktop_current`） |
 | `start_xiaohua_cli.sh` | 命令行版启动脚本（优先 `.venv`，其次系统 `python3`，参数原样传给 `xiaohua_cli.py`） |
 | `build_deepin.sh` | deepin/Linux 一键构建：依赖、模型、PyInstaller 打包与 `.deb` |
 | `config.example.json` | 配置示例（不含敏感信息） |
@@ -122,7 +122,7 @@ xiaohua-voice-assistant
 # 方式二：从源码直接运行（先执行过一次 build_deepin.sh）
 ./start_xiaohua.sh              # 默认 Qoder CLI 后端
 ./start_xiaohua.sh --settings   # 启动并打开设置页
-./start_xiaohua.sh --backend desktop  # 本次改用桌面端注入
+./start_xiaohua.sh --backend desktop_new  # 本次改为注入新任务（desktop_current=注入当前任务）
 ```
 
 Linux 下配置与日志位置：
@@ -152,10 +152,11 @@ qoderclicn login
 在设置页的「Qoder 交互方式」分组里：
 
 - **交互方式**默认是「Qoder CLI（命令行交互，默认）」，点「检测 CLI」可确认 `qoderclicn` 可用后保存；
-- 也可以切换为「Qoder 桌面端注入（自动操作窗口）」，此时小花会激活 Qoder CN 窗口并自动填字发送；
-- 临时切换也可以用启动参数：`./start_xiaohua.sh --backend desktop` 或 `./start_xiaohua.sh --cli`（对应配置 `backend` 字段）。
+- 也可以切换为「注入新任务（每次唤醒新建 Qoder 任务）」，此时每次唤醒会新建一个 Qoder 桌面任务并把话填进去；
+- 也可以切换为「注入当前任务（直接注入当前打开的任务）」，不会新建任务，直接填进当前打开的 Qoder 窗口；
+- 临时切换也可以用启动参数：`./start_xiaohua.sh --backend desktop_new`、`./start_xiaohua.sh --backend desktop_current` 或 `./start_xiaohua.sh --cli`（对应配置 `backend` 字段；旧值 `desktop` 会按 `new_task_per_wake` 自动映射）。
 
-CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，每次唤醒新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」（默认）。
+CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运行，逐行解析事件判断是否调用了工具（决定精简朗读还是整段朗读），并从结果事件取最终回复；连续对话会带上上一次的 `--resume <session_id>` 续接上下文，CLI 模式下每次唤醒默认新开会话（由 `new_task_per_wake` 控制）。工作目录默认是用户主目录，可在设置里改；需要无人值守干活时把「权限模式」设为「跳过所有权限检查」（默认）。
 
 ## 命令行版（无界面）
 
@@ -191,12 +192,12 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 | `wake_reply` | `来啦来啦～人家来啦呀～` | 唤醒应答语 |
 | `wake_reply_rate` / `wake_reply_pitch` | `-25%` / `+38Hz` | 唤醒应答语语速 / 音调 |
 | `autostart` | `true` | 开机自启（写入 HKCU Run） |
-| `new_task_per_wake` | `true` | 每次唤醒新开 Qoder 任务 |
+| `new_task_per_wake` | `true` | 仅 CLI 模式：每次唤醒新开一个 Qoder CLI 会话（连续对话留在同一个会话里） |
 | `conv_timeout_sec` | `8` | 连续对话每轮等待说话秒数 |
 | `max_capture_retries` | `2` | 没听清时的自动重试次数 |
 | `qoder_window_title` | `Qoder CN` | Qoder 窗口标题 |
 | `projects_dir` | 空（自动用 `~/.qoder-cn/projects`） | Qoder 会话记录目录 |
-| `backend` | `cli` | 交互后端：`cli`（默认，Qoder CLI）/ `desktop`（注入 Qoder 桌面端） |
+| `backend` | `cli` | 交互方式：`cli`（默认，Qoder CLI）/ `desktop_new`（注入新任务）/ `desktop_current`（注入当前任务）；旧值 `desktop` 自动映射 |
 | `cli_command` | 空（自动检测 `qoderclicn` / `qodercn` / `qoder`） | Qoder CLI 可执行文件路径 |
 | `cli_cwd` | 空（用户主目录） | CLI 工作目录（`-w`） |
 | `cli_model` | 空（CLI 默认模型） | 指定模型（`--model`） |
@@ -213,7 +214,7 @@ CLI 后端以 `qoderclicn --output-format stream-json -p "指令"` 非交互运�
 
 1. 启动后程序缩在托盘里（三花猫头像），默认激活并监听唤醒词「小花宝宝」，同时播报「小花语音助手已启动」。
 2. 喊「小花宝宝」或左键点托盘小猫头像（直接聆听，不需要唤醒词）→ 小花软萌地回你一句「来啦来啦～人家来啦呀～」并发出一声提示音，随后直接说指令；右键菜单「暂停」停止收音，「激活」恢复关键字监听。
-3. 默认小花会调用 Qoder CLI 处理指令，等回复后自动朗读；如果在设置页切换成「Qoder 桌面端注入」，则会把指令发进 Qoder CN 的新任务里。说完可以紧接着追问，会留在同一个会话里。
+3. 默认小花会调用 Qoder CLI 处理指令，等回复后自动朗读；如果在设置页切换成「注入新任务」或「注入当前任务」，则会把指令填进 Qoder CN 窗口（前者每次唤醒新建任务，后者直接注入当前任务）。说完可以紧接着追问，会留在同一个会话里。
 4. 想结束对话说「拜拜 / 再见 / 晚安」；想打开设置右键托盘图标；说「退出小花」或点设置页里的「退出小花」可以彻底关闭程序。
 
 ## 已知限制

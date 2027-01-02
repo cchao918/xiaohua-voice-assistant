@@ -203,12 +203,26 @@ class VoiceAssistant:
 
     # ---------------- Qoder side ----------------
     def backend_name(self):
-        return (self.cfg.get("backend") or app_env.DEFAULT_CONFIG["backend"]).strip().lower()
+        return app_env.normalize_backend(
+            self.cfg.get("backend") or app_env.DEFAULT_CONFIG["backend"],
+            self.cfg.get("new_task_per_wake", True),
+        )
+
+    def new_task_for_turn(self, first):
+        mode = self.backend_name()
+        if mode == "desktop_new":
+            return bool(first)
+        if mode == "desktop_current":
+            return False
+        return bool(first and self.cfg.get("new_task_per_wake", True))
 
     def qoder_worker(self):
         ui = None
         cli = None
-        self.log("Qoder 交互方式:", "CLI" if self.backend_name() == "cli" else "桌面端")
+        mode_label = {"cli": "CLI", "desktop_new": "注入新任务", "desktop_current": "注入当前任务"}.get(
+            self.backend_name(), self.backend_name()
+        )
+        self.log("Qoder 交互方式:", mode_label)
         while True:
             text, new_task = self.pending_q.get()
             try:
@@ -432,7 +446,7 @@ class VoiceAssistant:
             if nt in BYE_PHRASES:
                 self.tts.say(self._bye_prompt(), wait=True)
                 return
-            is_first = first and bool(cfg.get("new_task_per_wake", True))
+            is_first = self.new_task_for_turn(first)
             first = False
             self.pending_q.put((text, is_first))
             while not self.conv_ready.wait(0.05):

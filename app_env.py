@@ -85,6 +85,17 @@ def user_path(p):
     return os.path.join(LOG_DIR, p)
 
 
+def normalize_backend(backend, new_task_per_wake=True):
+    b = (backend or "cli").strip().lower()
+    if b in ("desktop_new", "inject_new", "inject"):
+        return "desktop_new"
+    if b in ("desktop_current", "inject_current", "current"):
+        return "desktop_current"
+    if b == "desktop":
+        return "desktop_new" if new_task_per_wake else "desktop_current"
+    return "cli"
+
+
 def apply_wake_defaults(cfg):
     ww = (cfg.get("wake_word") or "").strip() or DEFAULT_WAKE_WORD
     cfg["wake_word"] = ww
@@ -113,6 +124,7 @@ def load_config():
     env_backend = (os.environ.get("XIAOHUA_BACKEND") or "").strip().lower()
     if env_backend:
         cfg["backend"] = env_backend
+    cfg["backend"] = normalize_backend(cfg.get("backend"), cfg.get("new_task_per_wake", True))
     return cfg
 
 

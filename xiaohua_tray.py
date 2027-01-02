@@ -330,7 +330,8 @@ class SettingsWindow(QWidget):
         fcli.setVerticalSpacing(5)
         self.cb_backend = QComboBox()
         self.cb_backend.addItem("Qoder CLI（命令行交互，默认）", "cli")
-        self.cb_backend.addItem("Qoder 桌面端注入（自动操作窗口）", "desktop")
+        self.cb_backend.addItem("注入新任务（每次唤醒新建 Qoder 任务）", "desktop_new")
+        self.cb_backend.addItem("注入当前任务（直接注入当前打开的任务）", "desktop_current")
         self.ed_cli_command = QLineEdit()
         self.ed_cli_command.setPlaceholderText("留空自动检测（qodercn / qoderclicn / qoder）")
         self.ed_cli_cwd = QLineEdit()
@@ -358,7 +359,7 @@ class SettingsWindow(QWidget):
         row_cli_test = QHBoxLayout()
         row_cli_test.addWidget(self.btn_test_cli)
         row_cli_test.addStretch(1)
-        lbl_cli_hint = QLabel("默认使用 Qoder CLI（首次使用请先在终端运行 qoderclicn login 登录）；也可以切换为 Qoder 桌面端注入，自动操作 Qoder CN 窗口。")
+        lbl_cli_hint = QLabel("默认使用 Qoder CLI（首次使用请先在终端运行 qoderclicn login 登录）；也可以切换为「注入新任务」（每次唤醒新建 Qoder 桌面任务）或「注入当前任务」（直接注入当前打开的任务）。")
         lbl_cli_hint.setObjectName("hint")
         lbl_cli_hint.setWordWrap(True)
         fcli.addRow("交互方式：", self.cb_backend)
@@ -402,7 +403,7 @@ class SettingsWindow(QWidget):
         self.sp_retries = QSpinBox()
         self.sp_retries.setRange(0, 5)
         self.sp_retries.setSuffix(" 次")
-        self.chk_new_task = QCheckBox("每次唤醒新开一个 Qoder 任务（连续对话留在同一个任务里）")
+        self.chk_new_task = QCheckBox("CLI：每次唤醒新开一个 Qoder CLI 会话（连续对话留在同一个会话里）")
         f2.addRow("唤醒词：", self.ed_wake_word)
         f2.addRow("唤醒应答语：", self.ed_wake_reply)
         f2.addRow("连续对话等待：", self.sp_timeout)
@@ -502,6 +503,11 @@ class SettingsWindow(QWidget):
         is_cli = self.cb_backend.currentData() == "cli"
         for w in self.cli_widgets:
             w.setEnabled(is_cli)
+        if hasattr(self, "chk_new_task"):
+            self.chk_new_task.setEnabled(is_cli)
+            self.chk_new_task.setToolTip(
+                "" if is_cli else "注入模式由交互方式决定：注入新任务每次唤醒新建，注入当前任务不新建。"
+            )
 
     def _refresh_wake_hint(self, ww):
         self.lbl_wake_hint.setText(
@@ -528,7 +534,11 @@ class SettingsWindow(QWidget):
         self.sp_rate.setValue(_parse_rate(cfg.get("tts_rate", "+8%")))
         self.sp_pitch.setValue(_parse_pitch(cfg.get("tts_pitch", "+15Hz")))
         self.sp_maxchars.setValue(int(cfg.get("max_speak_chars", 1500)))
-        bidx = self.cb_backend.findData(cfg.get("backend", app_env.DEFAULT_CONFIG["backend"]))
+        backend = app_env.normalize_backend(
+            cfg.get("backend", app_env.DEFAULT_CONFIG["backend"]),
+            cfg.get("new_task_per_wake", True),
+        )
+        bidx = self.cb_backend.findData(backend)
         self.cb_backend.setCurrentIndex(max(0, bidx))
         self.ed_cli_command.setText(cfg.get("cli_command", ""))
         self.ed_cli_cwd.setText(cfg.get("cli_cwd", ""))
