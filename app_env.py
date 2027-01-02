@@ -58,6 +58,7 @@ DEFAULT_CONFIG = {
     "wake_reply_pitch": "+38Hz",
     "autostart": True,
     "new_task_per_wake": True,
+    "wake_interrupt": True,
     "no_speech_prompt": "没听清，再喊我一次吧",
     "draft_prompt": "输入框里有字，先不发送",
     "conv_timeout_sec": 8,

@@ -404,11 +404,13 @@ class SettingsWindow(QWidget):
         self.sp_retries.setRange(0, 5)
         self.sp_retries.setSuffix(" 次")
         self.chk_new_task = QCheckBox("CLI：每次唤醒新开一个 Qoder CLI 会话（连续对话留在同一个会话里）")
+        self.chk_wake_interrupt = QCheckBox("朗读回复时支持唤醒词打断（说唤醒词立即停止朗读并重新聆听）")
         f2.addRow("唤醒词：", self.ed_wake_word)
         f2.addRow("唤醒应答语：", self.ed_wake_reply)
         f2.addRow("连续对话等待：", self.sp_timeout)
         f2.addRow("没听清自动重试：", self.sp_retries)
         f2.addRow("", self.chk_new_task)
+        f2.addRow("", self.chk_wake_interrupt)
         root.addWidget(g2)
 
         # ---- 提示语 ----
@@ -525,6 +527,7 @@ class SettingsWindow(QWidget):
         self.sp_timeout.setValue(int(cfg.get("conv_timeout_sec", 8)))
         self.sp_retries.setValue(int(cfg.get("max_capture_retries", 2)))
         self.chk_new_task.setChecked(bool(cfg.get("new_task_per_wake", True)))
+        self.chk_wake_interrupt.setChecked(bool(cfg.get("wake_interrupt", True)))
         self.ed_no_speech.setText(cfg.get("no_speech_prompt", "没听清，再喊我一次吧"))
         self.ed_conv_end.setText(cfg.get("conv_end_prompt", "我先待命啦，需要我就喊小花宝宝哦"))
         self.ed_bye.setText(cfg.get("bye_prompt", "拜拜，需要我就喊小花宝宝哦"))
@@ -583,6 +586,7 @@ class SettingsWindow(QWidget):
                     "conv_timeout_sec": self.sp_timeout.value(),
                     "max_capture_retries": self.sp_retries.value(),
                     "new_task_per_wake": self.chk_new_task.isChecked(),
+                    "wake_interrupt": self.chk_wake_interrupt.isChecked(),
                     "no_speech_prompt": self.ed_no_speech.text().strip() or "没听清，再喊我一次吧",
                     "conv_end_prompt": self.ed_conv_end.text().strip() or app_env.DEFAULT_CONFIG["conv_end_prompt"],
                     "bye_prompt": self.ed_bye.text().strip() or app_env.DEFAULT_CONFIG["bye_prompt"],

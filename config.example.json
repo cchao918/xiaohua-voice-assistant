@@ -29,6 +29,7 @@
   "wake_reply_pitch": "+38Hz",
   "autostart": true,
   "new_task_per_wake": true,
+  "wake_interrupt": true,
   "no_speech_prompt": "没听清，再喊我一次吧",
   "draft_prompt": "输入框里有字，先不发送",
   "conv_timeout_sec": 8,

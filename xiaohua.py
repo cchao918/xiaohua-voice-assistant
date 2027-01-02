@@ -170,6 +170,21 @@ class VoiceAssistant:
     def request_reload_kws(self):
         self._kws_dirty = True
 
+    def _kws_feed_hit(self, kws_stream, data):
+        chunk = data.reshape(-1).astype(np.float32)
+        if chunk.size == 0:
+            return ""
+        pk = float(np.abs(chunk).max())
+        g = min(max(0.5 / max(pk, 1e-4), 1.0), 8.0)
+        kws_stream.accept_waveform(vio.SAMPLE_RATE, chunk * g)
+        while self.kws.is_ready(kws_stream):
+            self.kws.decode_stream(kws_stream)
+        res = self.kws.get_result(kws_stream)
+        if res and res.strip():
+            self.kws.reset_stream(kws_stream)
+            return res.strip()
+        return ""
+
     def _make_ding(self):
         import tempfile
         import wave
@@ -521,14 +536,28 @@ class VoiceAssistant:
             cancel_evt = threading.Event()
             self._turn_cancel = cancel_evt
             self.pending_q.put((text, is_first, self._turn_gen, cancel_evt))
-            while not self.conv_ready.wait(0.05):
+            interrupt_stream = self.kws.create_stream() if cfg.get("wake_interrupt", True) else None
+            interrupted = False
+            while not self.conv_ready.is_set() or self.tts.speaking:
                 if self._aborted():
                     return
-                st.read(1600)
-            while self.tts.speaking:
-                if self._aborted():
-                    return
-                st.read(1600)
+                data, _ = st.read(1600)
+                if interrupt_stream is not None and self.tts.speaking:
+                    hit = self._kws_feed_hit(interrupt_stream, data)
+                    if hit:
+                        self.log("检测到唤醒词打断:", hit)
+                        self._turn_gen += 1
+                        cancel_evt.set()
+                        self.tts.cancel()
+                        interrupted = True
+                        break
+            if interrupted:
+                t_end = time.time() + 1.0
+                while self.tts.speaking and time.time() < t_end:
+                    st.read(1600)
+                self.kws.reset_stream(interrupt_stream)
+                time.sleep(0.05)
+                continue
             time.sleep(0.15)
 
     def run(self):
